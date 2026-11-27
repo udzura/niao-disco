@@ -1,0 +1,81 @@
+package main
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"log"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"syscall"
+	"time"
+)
+
+const notificationSchema = "CREATE TABLE IF NOT EXISTS notifications (thread TEXT NOT NULL, message_id TEXT NOT NULL, PRIMARY KEY(thread,message_id))"
+
+const discordTone = "相手の言語に合わせ、やわらかく少し可愛らしい口調で話してください。日本語なら「見てみたよ」「ここが気になるね」のような自然なタメ口を混ぜて、絵文字は似合うときに少しだけ添えてください。"
+
+const inboxNotice = "niao-disco の owner 受信箱に新着があります。このリポジトリで ./niao-disco next を実行し、空になるまで順に処理してください。ping には pong、挨拶には挨拶、依頼にはこのセッションの権限で対応します。" + discordTone + "レビューの結論と根拠、承認が必要な操作は明確に伝えてください。返信は ./niao-disco send --reply-to MESSAGE_ID の標準入力に渡してください。承認が必要な場合は先に Discord に承認待ちと返信し、通常の Codex の承認を待ってください。最終返信に成功したら ./niao-disco ack MESSAGE_ID してください。既に受信箱が空なら何もしません。"
+
+func notifyOwner(ctx context.Context, s *store, thread string, ready chan<- struct{}) error {
+	if thread == "" {
+		return errors.New("specify the Codex session with --thread or CODEX_THREAD_ID")
+	}
+	lock, err := os.OpenFile(filepath.Join(s.cfg.dir, "notify.lock"), os.O_CREATE|os.O_RDWR, 0600)
+	if err != nil {
+		return err
+	}
+	defer lock.Close()
+	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		return fmt.Errorf("acquire notifier lock: %w", err)
+	}
+	if _, err := exec.LookPath("codex"); err != nil {
+		return err
+	}
+	_, err = s.Exec(notificationSchema)
+	if err != nil {
+		return err
+	}
+	log.Printf("watching owner inbox for Codex session %s", thread)
+	if ready != nil {
+		ready <- struct{}{}
+	}
+	for ctx.Err() == nil {
+		delay := time.Second
+		err := notifyPending(ctx, s, thread)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			log.Printf("owner notification: %v; retry in 30s", err)
+			delay = 30 * time.Second
+		}
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-time.After(delay):
+		}
+	}
+	return nil
+}
+
+func notifyPending(ctx context.Context, s *store, thread string) error {
+	var id string
+	err := s.QueryRowContext(ctx, `SELECT id FROM events WHERE guild=? AND channel=? AND author=? AND role='owner' AND pending=1
+		AND NOT EXISTS (SELECT 1 FROM notifications WHERE thread=? AND message_id=events.id)
+		ORDER BY seq LIMIT 1`, s.cfg.guild, s.cfg.channel, s.cfg.owner, thread).Scan(&id)
+	if err != nil {
+		return err
+	}
+	cmd := exec.CommandContext(ctx, "codex", "queue", "--thread", thread, "--resume", "--message", inboxNotice)
+	cmd.Env = append(os.Environ(), "DISCORD_BOT_TOKEN=")
+	out, err := cmd.CombinedOutput()
+	if len(out) > 0 {
+		log.Printf("codex queue: %s", strings.TrimSpace(string(out)))
+	}
+	if err != nil {
+		return err
+	}
+	_, err = s.ExecContext(ctx, "INSERT OR IGNORE INTO notifications(thread,message_id) VALUES(?,?)", thread, id)
+	return err
+}

@@ -26,9 +26,15 @@ profile.cov
 go.work
 go.work.sum
 
-# env file
+# Local environment files
 .env
+.env.*
+!.env.example
 
 # Editor/IDE
 # .idea/
 # .vscode/
+
+# Local bot state and build
+.niao-disco/
+/niao-disco

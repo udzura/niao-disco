@@ -1,0 +1,132 @@
+package main
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"log"
+	"os"
+	"os/signal"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/bwmarrin/discordgo"
+	"github.com/joho/godotenv"
+)
+
+func run(ctx context.Context, args []string) error {
+	const usage = "usage: niao-disco local {start|stop|restart|status} [--thread UUID] | listen | notify [--thread UUID] | next [--wait 30s] | ack MESSAGE_ID | send --reply-to MESSAGE_ID < reply.txt"
+	if len(args) == 0 {
+		return errors.New(usage)
+	}
+	if args[0] == "--help" || args[0] == "-h" {
+		fmt.Println(usage)
+		return nil
+	}
+	cmd := args[0]
+	flags := flag.NewFlagSet(cmd, flag.ContinueOnError)
+	var wait time.Duration
+	var target, thread string
+	switch cmd {
+	case "notify":
+		flags.StringVar(&thread, "thread", os.Getenv("CODEX_THREAD_ID"), "Codex session to notify")
+	case "next":
+		flags.DurationVar(&wait, "wait", 0, "maximum time to wait for an owner event")
+	case "send":
+		flags.StringVar(&target, "reply-to", "", "original Discord message ID")
+	case "ack", "listen", "local", "local-run":
+	default:
+		return errors.New(usage)
+	}
+	if err := flags.Parse(args[1:]); err != nil {
+		return err
+	}
+	if (cmd == "ack" && flags.NArg() != 1) || (cmd != "local" && cmd != "local-run" && cmd != "ack" && flags.NArg() != 0) || (cmd == "send" && target == "") || wait < 0 {
+		return errors.New(usage)
+	}
+	if err := godotenv.Load(); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return errors.New("could not load .env; check its syntax and permissions")
+	}
+	if cmd == "local" {
+		return localCommand(flags.Args())
+	}
+	c, err := readConfig()
+	if err != nil {
+		return err
+	}
+	s, err := openStore(c)
+	if err != nil {
+		return err
+	}
+	defer s.Close()
+	switch cmd {
+	case "local-run":
+		if flags.NArg() != 1 {
+			return errors.New("expected a thread ID")
+		}
+		return runLocal(ctx, s, flags.Arg(0))
+	case "notify":
+		return notifyOwner(ctx, s, thread, nil)
+	case "ack":
+		return s.ack(flags.Arg(0), "owner")
+	case "next":
+		deadline := time.Now().Add(wait)
+		for {
+			e, err := s.next("owner")
+			if err == nil {
+				return json.NewEncoder(os.Stdout).Encode(e)
+			}
+			if !errors.Is(err, sql.ErrNoRows) {
+				return err
+			}
+			left := time.Until(deadline)
+			if left <= 0 {
+				return nil
+			}
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-time.After(min(left, 250*time.Millisecond)):
+			}
+		}
+	case "listen":
+		d, err := discordSession()
+		if err != nil {
+			return err
+		}
+		return listen(ctx, s, d, nil)
+	case "send":
+		e, err := decode(s.QueryRow("SELECT payload FROM events WHERE id=? AND guild=? AND channel=? AND role='owner' AND author=?", target, c.guild, c.channel, c.owner))
+		if err != nil {
+			return fmt.Errorf("find original owner message: %w", err)
+		}
+		body, err := io.ReadAll(io.LimitReader(os.Stdin, 8001))
+		if err != nil {
+			return err
+		}
+		if len(body) > 8000 {
+			return errors.New("reply too long")
+		}
+		d, err := discordSession()
+		if err != nil {
+			return err
+		}
+		return reply(ctx, d, e, strings.TrimSuffix(string(body), "\n"))
+	}
+	return nil
+}
+
+func main() {
+	discordgo.Logger = func(_ int, _ int, format string, args ...interface{}) { log.Printf(format, args...) }
+	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer cancel()
+	if err := run(ctx, os.Args[1:]); err != nil && !errors.Is(err, flag.ErrHelp) {
+		log.Print(err)
+		os.Exit(1)
+	}
+}
