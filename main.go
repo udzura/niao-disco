@@ -19,7 +19,7 @@ import (
 )
 
 func run(ctx context.Context, args []string) error {
-	const usage = "usage: niao-disco [--config PATH] local {start|stop|restart|status} [--thread UUID] | listen | notify [--thread UUID] | next [--wait 30s] | ack MESSAGE_ID | context --for MESSAGE_ID | send --reply-to MESSAGE_ID | enqueue --source SOURCE --key KEY < text | send-alert --id ALERT_ID < text"
+	const usage = "usage: niao-disco [--config PATH] local {start|stop|restart|status} [--thread UUID] | listen | notify [--thread UUID] | next [--wait 30s] | ack MESSAGE_ID | context --for MESSAGE_ID | send --reply-to MESSAGE_ID | enqueue --source SOURCE --key KEY < text | news-input --id ID | news-summary --id ID < text | send-alert --id ALERT_ID < text"
 	global := flag.NewFlagSet("niao-disco", flag.ContinueOnError)
 	configPath := os.Getenv("NIAO_CONFIG")
 	global.StringVar(&configPath, "config", configPath, "settings file (default niao.toml)")
@@ -47,6 +47,8 @@ func run(ctx context.Context, args []string) error {
 	case "enqueue":
 		flags.StringVar(&source, "source", "", "producer name")
 		flags.StringVar(&key, "key", "", "stable item key")
+	case "news-input", "news-summary":
+		flags.StringVar(&target, "id", "", "news item ID")
 	case "send-alert":
 		flags.StringVar(&target, "id", "", "pending size warning ID")
 	case "send":
@@ -58,7 +60,7 @@ func run(ctx context.Context, args []string) error {
 	if err := flags.Parse(args[1:]); err != nil {
 		return err
 	}
-	if (cmd == "ack" && flags.NArg() != 1) || (cmd != "local" && cmd != "local-run" && cmd != "ack" && flags.NArg() != 0) || ((cmd == "send" || cmd == "send-alert" || cmd == "context") && target == "") || wait < 0 {
+	if (cmd == "ack" && flags.NArg() != 1) || (cmd != "local" && cmd != "local-run" && cmd != "ack" && flags.NArg() != 0) || ((cmd == "send" || cmd == "send-alert" || cmd == "context" || cmd == "news-input" || cmd == "news-summary") && target == "") || wait < 0 {
 		return errors.New(usage)
 	}
 	if cmd == "local" {
@@ -118,13 +120,24 @@ func run(ctx context.Context, args []string) error {
 			return err
 		}
 		return json.NewEncoder(os.Stdout).Encode(messages)
-	case "send", "send-alert", "enqueue":
+	case "news-input":
+		var input string
+		if err := s.QueryRowContext(ctx, "SELECT body FROM outbox WHERE "+waitingNews+" AND nonce=?", c.guild, c.channel, target).Scan(&input); err != nil {
+			return err
+		}
+		return json.NewEncoder(os.Stdout).Encode(struct {
+			Body string `json:"body"`
+		}{input})
+	case "send", "send-alert", "enqueue", "news-summary":
 		body, err := io.ReadAll(io.LimitReader(os.Stdin, 8001))
 		if err != nil {
 			return err
 		}
 		if len(body) > 8000 {
 			return errors.New("message too long")
+		}
+		if cmd == "news-summary" {
+			return s.finishNews(ctx, target, strings.TrimSuffix(string(body), "\n"))
 		}
 		if cmd == "enqueue" {
 			return s.enqueue(ctx, source, key, strings.TrimSuffix(string(body), "\n"))

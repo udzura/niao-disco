@@ -106,3 +106,26 @@ printf '%s\n' '新しい記事が公開されました https://example.org/posts
 同じ宛先・source・key で再登録しても最初の本文を保持します。送信済みの行も重複判定に使います。送信結果は SQLite の `outbox` の `state` と `message_id` で確認できます。
 
 レート制限時は指定の待ち時間後に再試行します。504 では保存済みの nonce で一度だけ再確認します。送達が不明な場合や送信中に listener が終了した場合は `uncertain`、権限不足などで拒否された場合は `failed` として保持します。これらの行は Discord 側と照合してから扱ってください。
+
+`enqueue --source news` は Codex の要約を待ってから配信します。通知プロセスが担当チャットに依頼し、チャットが `gpt-6.2-sol`（推論強度 `xhigh`）のサブエージェントに記事の要約を依頼します。担当チャットが投稿文を `news-summary --id ID` に登録すると、送信ワーカーがその文を最初の Discord 投稿として送ります。要約が完了するまで原文はキューに保持されます。この経路の対象は source 名が完全に `news` の項目です。
+
+## RSS / Atom の購読（niao-rss-watcher）
+
+```sh
+go build -o niao-disco .
+go build -o niao-rss-watcher ./cmd/niao-rss-watcher
+cp rss.example.toml rss.toml
+```
+
+`rss.toml` の `[[feeds]]` に安定した一意の `name` と実際のフィード `url` を指定します。複数購読するにはこのブロックを追加してください。初回の取得が成功すると掲載中の記事を既読にし、次の巡回で見つけた新着から Discord の送信キューに登録します。記事の識別には GUID / Atom ID、なければリンクを使います。
+
+```sh
+./niao-rss-watcher run       # 1回だけ巡回
+./niao-rss-watcher enable    # macOS で即時・定期実行を登録
+./niao-rss-watcher status    # 設定配置・登録・無効化状態と前回の終了結果
+./niao-rss-watcher disable   # 定期実行を停止。既読履歴は保持
+```
+
+設定パスは `run --config /path/to/rss.toml` や `enable --config /path/to/rss.toml` で指定できます。watcher は自身と同じディレクトリの `niao-disco enqueue` を購読設定のディレクトリで実行します。そこに listener と同じ `niao.toml` と必要な `.env` を置き、同じ outbox を使ってください。Discord へ配信するには outbox 対応版の listener を起動します。
+
+LaunchAgent はログインユーザーごとに1件です。購読先は巡回ごとに読み直します。間隔（既定600秒）、設定パス、実行ファイルの場所を変えたときは `enable` を再実行してください。`status` の `installed` は plist の有無、`loaded` は登録状態、`disabled` は無効化指定です。巡回の合間はプロセスが終了していても登録中なら次回実行されます。既読データと診断ログは購読設定と同じディレクトリの `.niao-rss/` に保存します。

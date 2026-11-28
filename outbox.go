@@ -20,19 +20,31 @@ const outboxSchema = `CREATE TABLE IF NOT EXISTS outbox (
 	source TEXT NOT NULL, item_key TEXT NOT NULL, body TEXT NOT NULL, nonce TEXT NOT NULL,
 	state TEXT NOT NULL DEFAULT 'pending', message_id TEXT, retry_at INTEGER NOT NULL DEFAULT 0,
 	UNIQUE(guild,channel,source,item_key));
-	CREATE INDEX IF NOT EXISTS outbox_pending ON outbox(guild,channel,id) WHERE state='pending';`
+	CREATE INDEX IF NOT EXISTS outbox_pending ON outbox(guild,channel,id) WHERE state='pending';
+ CREATE TABLE IF NOT EXISTS news_summaries (item INTEGER PRIMARY KEY REFERENCES outbox(id), body TEXT NOT NULL);`
 
 func (s *store) enqueue(ctx context.Context, source, key, body string) error {
 	if strings.TrimSpace(source) == "" || strings.TrimSpace(key) == "" {
 		return errors.New("enqueue requires --source and --key")
 	}
+	if err := validateOutboxBody(body); err != nil {
+		return err
+	}
+	state := "pending"
+	if source == "news" {
+		state = "summarizing"
+	}
+	_, err := s.ExecContext(ctx, `INSERT INTO outbox(guild,channel,source,item_key,body,nonce,state)
+		VALUES(?,?,?,?,?,?,?) ON CONFLICT(guild,channel,source,item_key) DO NOTHING`,
+		s.cfg.guild, s.cfg.channel, source, key, body, rand.Text()[:25], state)
+	return err
+}
+
+func validateOutboxBody(body string) error {
 	if !utf8.ValidString(body) || strings.TrimSpace(body) == "" || len(utf16.Encode([]rune(body))) > 2000 {
 		return errors.New("message must contain 1–2000 Discord text units of UTF-8 text")
 	}
-	_, err := s.ExecContext(ctx, `INSERT INTO outbox(guild,channel,source,item_key,body,nonce)
-		VALUES(?,?,?,?,?,?) ON CONFLICT(guild,channel,source,item_key) DO NOTHING`,
-		s.cfg.guild, s.cfg.channel, source, key, body, rand.Text()[:25])
-	return err
+	return nil
 }
 
 func outboxLoop(ctx context.Context, s *store, d *discordgo.Session) error {
@@ -67,7 +79,8 @@ func (s *store) deliverNext(ctx context.Context, d *discordgo.Session) error {
 	var body, nonce string
 	err := s.QueryRowContext(ctx, `UPDATE outbox SET state='sending' WHERE id=(
 		SELECT id FROM outbox WHERE guild=? AND channel=? AND state='pending' AND retry_at<=?
-		ORDER BY id LIMIT 1) RETURNING id,body,nonce`, s.cfg.guild, s.cfg.channel, time.Now().UnixMilli()).Scan(&id, &body, &nonce)
+		AND (source<>'news' OR EXISTS(SELECT 1 FROM news_summaries WHERE item=outbox.id))
+		ORDER BY id LIMIT 1) RETURNING id,coalesce((SELECT news_summaries.body FROM news_summaries WHERE item=outbox.id),body),nonce`, s.cfg.guild, s.cfg.channel, time.Now().UnixMilli()).Scan(&id, &body, &nonce)
 	if err != nil {
 		return err
 	}

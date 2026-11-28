@@ -1,6 +1,6 @@
 ---
 name: niao-disco-local
-description: niao-disco の local mode を起動・停止・再起動する、担当の Codex チャットを切り替える、または Discord の owner 受信箱を処理するときに使う。
+description: niao-disco の local mode を起動・停止・再起動する、担当の Codex チャットを切り替える、Discord の owner 受信箱を処理する、または niao-rss-watcher の購読・定期巡回を管理するときに使う。
 ---
 
 # niao-disco のローカル運用
@@ -26,6 +26,13 @@ Bot と担当の Codex チャットが動くマシンで、niao-disco のリポ�
 ```sh
 printf '%s\n' pong | ./niao-disco send --reply-to "$message_id" && ./niao-disco ack "$message_id"
 ```
+
+## RSS 購読と定期巡回
+
+- ビルドと購読設定は [README の RSS 手順](../../../README.md#rss--atom-の購読niao-rss-watcher) を参照する。購読設定は `rss.toml`。同じ設定ディレクトリから listener の outbox を使えることを確認する。
+- `./niao-rss-watcher run` で1回巡回する。初回は既読の基準を作り、2回目以降の新着は実際の送信キューに入る。別設定は `run --config PATH` または `enable --config PATH` で指定する。
+- macOS の定期実行は `./niao-rss-watcher enable`、停止は `./niao-rss-watcher disable`。操作後は `./niao-rss-watcher status` で確認する。通常の待機中は `loaded=true disabled=false`。間隔や実行パスの変更後は再度 enable する。
+- 配信が滞ったら watcher の前回終了結果、設定ディレクトリの `.niao-rss/watcher.log`、Bot の `./niao-disco local status` を確認する。disable しても既読履歴と登録済みの送信項目は保持される。
 
 ## 中断したとき
 

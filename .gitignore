@@ -39,3 +39,6 @@ go.work.sum
 .niao-disco/
 /niao-disco
 /niao.toml
+/niao-rss-watcher
+/rss.toml
+.niao-rss/

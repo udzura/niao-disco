@@ -1,0 +1,6 @@
+# Copy to rss.toml next to niao.toml and replace the example URL.
+interval_seconds = 600
+
+[[feeds]]
+name = "project-news"
+url = "https://example.org/feed.xml"
