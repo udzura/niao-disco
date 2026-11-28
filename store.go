@@ -43,6 +43,7 @@ func stateDirectory() string {
 }
 
 type event struct {
+	ReplyTo   string `json:"reply_to,omitempty"`
 	Mentioned bool   `json:"mentioned,omitempty"`
 	ID        string `json:"message_id"`
 	Guild     string `json:"guild_id"`
@@ -75,7 +76,10 @@ func openStore(c config) (*store, error) {
 	_, err = db.Exec(`CREATE TABLE IF NOT EXISTS events (
 		seq INTEGER PRIMARY KEY, id TEXT NOT NULL UNIQUE, guild TEXT NOT NULL, channel TEXT NOT NULL,
 		author TEXT NOT NULL, role TEXT NOT NULL, pending INTEGER NOT NULL, payload TEXT NOT NULL);
-		CREATE INDEX IF NOT EXISTS inbox ON events(guild,channel,role,pending,seq)`)
+		CREATE INDEX IF NOT EXISTS inbox ON events(guild,channel,role,pending,seq);
+		CREATE TABLE IF NOT EXISTS replies (
+			id TEXT PRIMARY KEY NOT NULL, parent TEXT NOT NULL REFERENCES events(id), content TEXT NOT NULL);
+		CREATE INDEX IF NOT EXISTS replies_parent ON replies(parent)`)
 	if err != nil {
 		db.Close()
 		return nil, err

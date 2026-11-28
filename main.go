@@ -20,7 +20,7 @@ import (
 )
 
 func run(ctx context.Context, args []string) error {
-	const usage = "usage: niao-disco local {start|stop|restart|status} [--thread UUID] | listen | notify [--thread UUID] | next [--wait 30s] | ack MESSAGE_ID | send --reply-to MESSAGE_ID < reply.txt"
+	const usage = "usage: niao-disco local {start|stop|restart|status} [--thread UUID] | listen | notify [--thread UUID] | next [--wait 30s] | ack MESSAGE_ID | context --for MESSAGE_ID | send --reply-to MESSAGE_ID < reply.txt"
 	if len(args) == 0 {
 		return errors.New(usage)
 	}
@@ -37,6 +37,8 @@ func run(ctx context.Context, args []string) error {
 		flags.StringVar(&thread, "thread", os.Getenv("CODEX_THREAD_ID"), "Codex session to notify")
 	case "next":
 		flags.DurationVar(&wait, "wait", 0, "maximum time to wait for an owner event")
+	case "context":
+		flags.StringVar(&target, "for", "", "owner message ID")
 	case "send":
 		flags.StringVar(&target, "reply-to", "", "original Discord message ID")
 	case "ack", "listen", "local", "local-run":
@@ -46,7 +48,7 @@ func run(ctx context.Context, args []string) error {
 	if err := flags.Parse(args[1:]); err != nil {
 		return err
 	}
-	if (cmd == "ack" && flags.NArg() != 1) || (cmd != "local" && cmd != "local-run" && cmd != "ack" && flags.NArg() != 0) || (cmd == "send" && target == "") || wait < 0 {
+	if (cmd == "ack" && flags.NArg() != 1) || (cmd != "local" && cmd != "local-run" && cmd != "ack" && flags.NArg() != 0) || ((cmd == "send" || cmd == "context") && target == "") || wait < 0 {
 		return errors.New(usage)
 	}
 	if err := godotenv.Load(); err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -100,8 +102,14 @@ func run(ctx context.Context, args []string) error {
 			return err
 		}
 		return listen(ctx, s, d, nil)
+	case "context":
+		messages, err := s.conversation(target)
+		if err != nil {
+			return err
+		}
+		return json.NewEncoder(os.Stdout).Encode(messages)
 	case "send":
-		e, err := decode(s.QueryRow("SELECT payload FROM events WHERE id=? AND guild=? AND channel=? AND role='owner' AND author=?", target, c.guild, c.channel, c.owner))
+		e, err := s.ownerMessage(target)
 		if err != nil {
 			return fmt.Errorf("find original owner message: %w", err)
 		}
@@ -116,7 +124,7 @@ func run(ctx context.Context, args []string) error {
 		if err != nil {
 			return err
 		}
-		return reply(ctx, d, e, strings.TrimSuffix(string(body), "\n"))
+		return s.reply(ctx, d, e, strings.TrimSuffix(string(body), "\n"))
 	}
 	return nil
 }

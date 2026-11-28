@@ -89,12 +89,15 @@ func guestLoop(ctx context.Context, s *store, d *discordgo.Session) error {
 		if ctx.Err() != nil {
 			return nil
 		}
-		if err = reply(ctx, d, e, body); err != nil {
+		if err = s.reply(ctx, d, e, body); err != nil {
 			if ctx.Err() != nil {
 				return nil
 			}
 			var rest *discordgo.RESTError
-			if errors.As(err, &rest) && rest.Response.StatusCode == http.StatusNotFound {
+			var sent *sentReplyError
+			if errors.As(err, &sent) {
+				log.Printf("guest reply %s: %v", e.ID, err)
+			} else if errors.As(err, &rest) && rest.Response.StatusCode == http.StatusNotFound {
 				log.Printf("guest reply target %s disappeared", e.ID)
 			} else {
 				log.Printf("guest reply %s: %v; retrying in 30s", e.ID, err)

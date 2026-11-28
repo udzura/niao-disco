@@ -72,8 +72,12 @@ func TestLocalMode(t *testing.T) {
 		}
 		return &http.Response{StatusCode: 200, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(`{"id":"42"}`))}, nil
 	})
-	if err := reply(context.Background(), d, e, "pong"); err != nil {
+	if err := s.reply(context.Background(), d, e, "pong"); err != nil {
 		t.Fatal(err)
+	}
+	var parent, body string
+	if err := reader.QueryRow("SELECT parent,content FROM replies WHERE id='42'").Scan(&parent, &body); err != nil || parent != "12" || body != "pong" {
+		t.Fatalf("saved reply: %q %q %v", parent, body, err)
 	}
 	if err := s.ack("10", "owner"); err == nil {
 		t.Fatal("acked guest as owner")
@@ -131,6 +135,14 @@ func TestRoleMentions(t *testing.T) {
 }
 
 func TestMentionFeedback(t *testing.T) {
+	s, err := openStore(config{"1", "2", "3", t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if _, err = s.record(event{ID: "12", Guild: "1", Channel: "2", Author: "3", Role: "owner"}); err != nil {
+		t.Fatal(err)
+	}
 	for _, status := range []int{http.StatusNoContent, http.StatusForbidden} {
 		d, err := discordgo.New("Bot test")
 		if err != nil {
@@ -153,12 +165,12 @@ func TestMentionFeedback(t *testing.T) {
 				if msg.Content == "" || msg.Reference.MessageID != "12" {
 					t.Fatal(msg)
 				}
-				return &http.Response{StatusCode: 200, Header: http.Header{}, Body: io.NopCloser(strings.NewReader("{}"))}, nil
+				return &http.Response{StatusCode: 200, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(`{"id":"25"}`))}, nil
 			}
 			t.Fatal(r.Method)
 			return nil, nil
 		})
-		acknowledgeMention(context.Background(), d, event{Channel: "2", ID: "12"})
+		s.acknowledgeMention(context.Background(), d, event{Channel: "2", ID: "12"})
 		want := "PUT"
 		if status == 403 {
 			want = "PUT POST"

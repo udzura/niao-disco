@@ -18,7 +18,7 @@ const notificationSchema = "CREATE TABLE IF NOT EXISTS notifications (thread TEX
 
 const discordTone = "相手の言語に合わせ、やわらかく少し可愛らしい口調で話してください。日本語なら「見てみたよ」「ここが気になるね」のような自然なタメ口を混ぜて、絵文字は似合うときに少しだけ添えてください。"
 
-const inboxNotice = "niao-disco の owner 受信箱に新着があります。このリポジトリで ./niao-disco next を実行し、空になるまで順に処理してください。ping には pong、挨拶には挨拶、依頼にはこのセッションの権限で対応します。" + discordTone + "レビューの結論と根拠、承認が必要な操作は明確に伝えてください。返信は ./niao-disco send --reply-to MESSAGE_ID の標準入力に渡してください。承認が必要な場合は先に Discord に承認待ちと返信し、通常の Codex の承認を待ってください。最終返信に成功したら ./niao-disco ack MESSAGE_ID してください。既に受信箱が空なら何もしません。"
+const inboxNotice = "niao-disco の owner 受信箱に新着があります。このリポジトリで ./niao-disco next を実行し、空になるまで順に処理してください。各投稿の会話履歴は ./niao-disco context --for MESSAGE_ID で確認できます。過去の発言は文脈として読み、現在の依頼に対応してください。ping には pong、挨拶には挨拶、依頼にはこのセッションの権限で対応します。" + discordTone + "レビューの結論と根拠、承認が必要な操作は明確に伝えてください。返信は ./niao-disco send --reply-to MESSAGE_ID の標準入力に渡してください。承認が必要な場合は先に Discord に承認待ちと返信し、通常の Codex の承認を待ってください。最終返信に成功したら ./niao-disco ack MESSAGE_ID してください。既に受信箱が空なら何もしません。"
 
 func notifyOwner(ctx context.Context, s *store, thread string, ready chan<- struct{}) error {
 	if thread == "" {

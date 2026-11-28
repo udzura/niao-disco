@@ -34,6 +34,12 @@ func classify(c config, bot string, roles []string, m *discordgo.Message) (event
 	if e.Author == c.owner {
 		e.Role = "owner"
 	}
+	if m.Type == discordgo.MessageTypeReply && m.MessageReference != nil {
+		e.ReplyTo = m.MessageReference.MessageID
+		if parent := m.ReferencedMessage; parent != nil && parent.Author != nil && parent.Author.ID == bot {
+			e.Trigger = "reply"
+		}
+	}
 	body := m.Content
 	for _, u := range m.Mentions {
 		if u != nil && u.ID == bot {
@@ -58,20 +64,35 @@ func classify(c config, bot string, roles []string, m *discordgo.Message) (event
 	return e, true
 }
 
-func reply(ctx context.Context, d *discordgo.Session, e event, body string) error {
+func (s *store) reply(ctx context.Context, d *discordgo.Session, e event, body string) error {
 	if strings.TrimSpace(body) == "" || len(utf16.Encode([]rune(body))) > 2000 {
 		return errors.New("reply must contain 1–2000 Discord text units")
 	}
 	m := discordgo.Message{ID: e.ID, ChannelID: e.Channel, GuildID: e.Guild}
-	_, err := d.ChannelMessageSendComplex(e.Channel, &discordgo.MessageSend{Content: body, Reference: m.Reference(),
+	sent, err := d.ChannelMessageSendComplex(e.Channel, &discordgo.MessageSend{Content: body, Reference: m.Reference(),
 		AllowedMentions: &discordgo.MessageAllowedMentions{Parse: []discordgo.AllowedMentionType{}}}, discordgo.WithContext(ctx))
-	return err
+	if err != nil {
+		return err
+	}
+	if sent == nil || sent.ID == "" {
+		return &sentReplyError{errors.New("missing Discord message ID")}
+	}
+	if err := s.recordReply(sent.ID, e.ID, body); err != nil {
+		return &sentReplyError{fmt.Errorf("message %s: %w", sent.ID, err)}
+	}
+	return nil
 }
 
-func acknowledgeMention(ctx context.Context, d *discordgo.Session, e event) {
+type sentReplyError struct{ cause error }
+
+func (e *sentReplyError) Error() string {
+	return "Discord accepted the reply; verify before retrying: " + e.cause.Error()
+}
+
+func (s *store) acknowledgeMention(ctx context.Context, d *discordgo.Session, e event) {
 	if err := d.MessageReactionAdd(e.Channel, e.ID, "👀", discordgo.WithContext(ctx)); err != nil && ctx.Err() == nil {
 		log.Printf("reaction to %s: %v", e.ID, err)
-		if err := reply(ctx, d, e, "呼んでくれてありがと、見てるよ！"); err != nil {
+		if err := s.reply(ctx, d, e, "呼んでくれてありがと、見てるよ！"); err != nil {
 			log.Printf("mention reply to %s: %v", e.ID, err)
 		}
 	}
@@ -106,7 +127,7 @@ func listen(ctx context.Context, s *store, d *discordgo.Session, ready chan<- st
 			case <-feedbackCtx.Done():
 				return
 			case e := <-mentions:
-				acknowledgeMention(feedbackCtx, d, e)
+				s.acknowledgeMention(feedbackCtx, d, e)
 			}
 		}
 	}()
