@@ -3,7 +3,7 @@ package main
 import "fmt"
 
 func (s *store) ownerMessage(id string) (event, error) {
-	return decode(s.QueryRow("SELECT payload FROM events WHERE id=? AND guild=? AND channel=? AND role='owner' AND author=?", id, s.cfg.guild, s.cfg.channel, s.cfg.owner))
+	return decode(s.QueryRow("SELECT payload FROM events WHERE id=? AND guild=? AND channel=? AND "+ownerInbox, id, s.cfg.guild, s.cfg.channel, s.cfg.owner))
 }
 
 func (s *store) recordReply(id, parent, content string) error {
@@ -28,7 +28,7 @@ func (s *store) conversation(id string) ([]conversationMessage, error) {
 	}
 	const recentMessages = 12
 	rows, err := s.Query(`WITH owner_posts AS (
-		SELECT id,payload FROM events WHERE guild=? AND channel=? AND role='owner' AND author=?
+		SELECT id,payload FROM events WHERE guild=? AND channel=? AND `+ownerInbox+`
 	), conversation(id,role,parent,content) AS (
 		SELECT id,'owner',coalesce(json_extract(payload,'$.reply_to'),''),json_extract(payload,'$.content') FROM owner_posts
 		UNION ALL

@@ -16,8 +16,22 @@ import (
 	"github.com/bwmarrin/discordgo"
 )
 
+func chatCommand(content string) (string, bool) {
+	fields := strings.Fields(content)
+	if len(fields) == 0 || fields[0] != "!chat" {
+		return "", false
+	}
+	return strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(content), "!chat")), true
+}
+
 func guestText(ctx context.Context, e event, model string) (string, error) {
+	prompt := e.Content
 	switch e.Trigger {
+	case "chat":
+		prompt, _ = chatCommand(e.Content)
+		if prompt == "" {
+			return "「!chat 今日の気分は？」みたいに、話したいことを書いてね。", nil
+		}
 	case "ping":
 		return "pong", nil
 	case "greeting":
@@ -27,10 +41,10 @@ func guestText(ctx context.Context, e event, model string) (string, error) {
 		return "今は挨拶と ping に返事できるよ。気軽に声をかけてね！", nil
 	}
 	payload, err := json.Marshal(map[string]any{
-		"model": model, "stream": false, "options": map[string]int{"num_predict": 300},
+		"model": model, "stream": false, "think": false, "options": map[string]int{"num_predict": 300},
 		"messages": []map[string]string{
 			{"role": "system", "content": "あなたは Discord で雑談する Niao です。" + discordTone + "返事は簡潔に。ツールや作業環境へのアクセスはありません。"},
-			{"role": "user", "content": e.Content},
+			{"role": "user", "content": prompt},
 		},
 	})
 	if err != nil {
@@ -90,13 +104,13 @@ func guestLoop(ctx context.Context, s *store, d *discordgo.Session) error {
 			return nil
 		}
 		if err = s.reply(ctx, d, e, body); err != nil {
-			if ctx.Err() != nil {
-				return nil
-			}
 			var rest *discordgo.RESTError
 			var sent *sentReplyError
-			if errors.As(err, &sent) {
+			var uncertain *uncertainReplyError
+			if errors.As(err, &sent) || errors.As(err, &uncertain) {
 				log.Printf("guest reply %s: %v", e.ID, err)
+			} else if ctx.Err() != nil {
+				return nil
 			} else if errors.As(err, &rest) && rest.Response.StatusCode == http.StatusNotFound {
 				log.Printf("guest reply target %s disappeared", e.ID)
 			} else {

@@ -16,22 +16,27 @@ import (
 	"time"
 
 	"github.com/bwmarrin/discordgo"
-	"github.com/joho/godotenv"
 )
 
 func run(ctx context.Context, args []string) error {
-	const usage = "usage: niao-disco local {start|stop|restart|status} [--thread UUID] | listen | notify [--thread UUID] | next [--wait 30s] | ack MESSAGE_ID | context --for MESSAGE_ID | send --reply-to MESSAGE_ID < reply.txt"
+	const usage = "usage: niao-disco [--config PATH] local {start|stop|restart|status} [--thread UUID] | listen | notify [--thread UUID] | next [--wait 30s] | ack MESSAGE_ID | context --for MESSAGE_ID | send --reply-to MESSAGE_ID | enqueue --source SOURCE --key KEY < text | send-alert --id ALERT_ID < text"
+	global := flag.NewFlagSet("niao-disco", flag.ContinueOnError)
+	configPath := os.Getenv("NIAO_CONFIG")
+	global.StringVar(&configPath, "config", configPath, "settings file (default niao.toml)")
+	global.Usage = func() { fmt.Fprintln(global.Output(), usage); global.PrintDefaults() }
+	if err := global.Parse(args); err != nil {
+		return err
+	}
+	args = global.Args()
 	if len(args) == 0 {
 		return errors.New(usage)
 	}
-	if args[0] == "--help" || args[0] == "-h" {
-		fmt.Println(usage)
-		return nil
-	}
+
 	cmd := args[0]
 	flags := flag.NewFlagSet(cmd, flag.ContinueOnError)
+	flags.StringVar(&configPath, "config", configPath, "settings file (default niao.toml)")
 	var wait time.Duration
-	var target, thread string
+	var target, thread, source, key string
 	switch cmd {
 	case "notify":
 		flags.StringVar(&thread, "thread", os.Getenv("CODEX_THREAD_ID"), "Codex session to notify")
@@ -39,6 +44,11 @@ func run(ctx context.Context, args []string) error {
 		flags.DurationVar(&wait, "wait", 0, "maximum time to wait for an owner event")
 	case "context":
 		flags.StringVar(&target, "for", "", "owner message ID")
+	case "enqueue":
+		flags.StringVar(&source, "source", "", "producer name")
+		flags.StringVar(&key, "key", "", "stable item key")
+	case "send-alert":
+		flags.StringVar(&target, "id", "", "pending size warning ID")
 	case "send":
 		flags.StringVar(&target, "reply-to", "", "original Discord message ID")
 	case "ack", "listen", "local", "local-run":
@@ -48,14 +58,14 @@ func run(ctx context.Context, args []string) error {
 	if err := flags.Parse(args[1:]); err != nil {
 		return err
 	}
-	if (cmd == "ack" && flags.NArg() != 1) || (cmd != "local" && cmd != "local-run" && cmd != "ack" && flags.NArg() != 0) || ((cmd == "send" || cmd == "context") && target == "") || wait < 0 {
+	if (cmd == "ack" && flags.NArg() != 1) || (cmd != "local" && cmd != "local-run" && cmd != "ack" && flags.NArg() != 0) || ((cmd == "send" || cmd == "send-alert" || cmd == "context") && target == "") || wait < 0 {
 		return errors.New(usage)
 	}
-	if err := godotenv.Load(); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return errors.New("could not load .env; check its syntax and permissions")
-	}
 	if cmd == "local" {
-		return localCommand(flags.Args())
+		return localCommand(flags.Args(), configPath)
+	}
+	if err := loadSettings(configPath); err != nil {
+		return err
 	}
 	c, err := readConfig()
 	if err != nil {
@@ -108,21 +118,27 @@ func run(ctx context.Context, args []string) error {
 			return err
 		}
 		return json.NewEncoder(os.Stdout).Encode(messages)
-	case "send":
-		e, err := s.ownerMessage(target)
-		if err != nil {
-			return fmt.Errorf("find original owner message: %w", err)
-		}
+	case "send", "send-alert", "enqueue":
 		body, err := io.ReadAll(io.LimitReader(os.Stdin, 8001))
 		if err != nil {
 			return err
 		}
 		if len(body) > 8000 {
-			return errors.New("reply too long")
+			return errors.New("message too long")
+		}
+		if cmd == "enqueue" {
+			return s.enqueue(ctx, source, key, strings.TrimSuffix(string(body), "\n"))
 		}
 		d, err := discordSession()
 		if err != nil {
 			return err
+		}
+		if cmd == "send-alert" {
+			return s.sendWarning(ctx, d, target, strings.TrimSuffix(string(body), "\n"))
+		}
+		e, err := s.ownerMessage(target)
+		if err != nil {
+			return fmt.Errorf("find original owner message: %w", err)
 		}
 		return s.reply(ctx, d, e, strings.TrimSuffix(string(body), "\n"))
 	}

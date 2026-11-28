@@ -153,7 +153,7 @@ func startLocal(dir, thread string) error {
 	}
 }
 
-func localCommand(args []string) error {
+func localCommand(args []string, configPath string) error {
 	if len(args) == 0 {
 		return errors.New("expected local start, stop, restart or status")
 	}
@@ -164,6 +164,7 @@ func localCommand(args []string) error {
 		return fmt.Errorf("unknown local action %q", action)
 	}
 	flags := flag.NewFlagSet("local "+action, flag.ContinueOnError)
+	flags.StringVar(&configPath, "config", configPath, "settings file (default niao.toml)")
 	var thread string
 	if action == "start" || action == "restart" {
 		flags.StringVar(&thread, "thread", "", "Codex thread UUID")
@@ -173,6 +174,9 @@ func localCommand(args []string) error {
 	}
 	if flags.NArg() != 0 {
 		return errors.New("unexpected local arguments")
+	}
+	if err := loadSettings(configPath); err != nil {
+		return err
 	}
 	dir := stateDirectory()
 	if err := os.MkdirAll(dir, 0700); err != nil {
@@ -202,7 +206,7 @@ func localCommand(args []string) error {
 	saved := string(data)
 	if action == "status" {
 		fmt.Printf("listen=%t notify=%t saved_thread=%s\n", l, n, saved)
-		return nil
+		return reportSQLiteSize(os.Stdout, dir)
 	}
 	if action != "stop" {
 		if thread == "" {
@@ -213,6 +217,9 @@ func localCommand(args []string) error {
 		}
 		if thread == "" {
 			return errors.New("first start requires --thread UUID or CODEX_THREAD_ID")
+		}
+		if _, err := warningThreshold(); err != nil {
+			return err
 		}
 		if _, err := readConfig(); err != nil {
 			return err

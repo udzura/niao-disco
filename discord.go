@@ -2,14 +2,17 @@ package main
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
+	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 	"unicode/utf16"
@@ -55,6 +58,10 @@ func classify(c config, bot string, roles []string, m *discordgo.Message) (event
 		}
 	}
 	e.Mentioned = e.Trigger == "mention"
+	if _, ok := chatCommand(m.Content); ok {
+		e.Trigger = "chat"
+		return e, true
+	}
 	switch strings.ToLower(strings.TrimSpace(body)) {
 	case "ping":
 		e.Trigger = "ping"
@@ -69,18 +76,60 @@ func (s *store) reply(ctx context.Context, d *discordgo.Session, e event, body s
 		return errors.New("reply must contain 1–2000 Discord text units")
 	}
 	m := discordgo.Message{ID: e.ID, ChannelID: e.Channel, GuildID: e.Guild}
-	sent, err := d.ChannelMessageSendComplex(e.Channel, &discordgo.MessageSend{Content: body, Reference: m.Reference(),
-		AllowedMentions: &discordgo.MessageAllowedMentions{Parse: []discordgo.AllowedMentionType{}}}, discordgo.WithContext(ctx))
+	id, err := postMessage(ctx, d, e.Channel, body, m.Reference(), rand.Text()[:25])
 	if err != nil {
 		return err
 	}
-	if sent == nil || sent.ID == "" {
-		return &sentReplyError{errors.New("missing Discord message ID")}
-	}
-	if err := s.recordReply(sent.ID, e.ID, body); err != nil {
-		return &sentReplyError{fmt.Errorf("message %s: %w", sent.ID, err)}
+	if err := s.recordReply(id, e.ID, body); err != nil {
+		return &sentReplyError{fmt.Errorf("message %s: %w", id, err)}
 	}
 	return nil
+}
+
+func postMessage(ctx context.Context, d *discordgo.Session, channel, body string, ref *discordgo.MessageReference, nonce string, options ...discordgo.RequestOption) (string, error) {
+	payload := struct {
+		discordgo.MessageSend
+		Nonce        string `json:"nonce"`
+		EnforceNonce bool   `json:"enforce_nonce"`
+	}{
+		MessageSend: discordgo.MessageSend{Content: body, Reference: ref,
+			AllowedMentions: &discordgo.MessageAllowedMentions{Parse: []discordgo.AllowedMentionType{}}},
+		Nonce: nonce, EnforceNonce: true,
+	}
+	endpoint := discordgo.EndpointChannelMessages(channel)
+	options = append(options, discordgo.WithContext(ctx))
+	response, err := d.RequestWithBucketID(http.MethodPost, endpoint, &payload, endpoint, options...)
+	var rest *discordgo.RESTError
+	if errors.As(err, &rest) && rest.Response.StatusCode == http.StatusGatewayTimeout {
+		// Discord only retains nonces for a few minutes. Reconcile immediately
+		// and avoid a delayed retry if Discord is rate limiting this request.
+		recovery, cancel := context.WithTimeout(ctx, 15*time.Second)
+		defer cancel()
+		response, err = d.RequestWithBucketID(http.MethodPost, endpoint, &payload, endpoint,
+			discordgo.WithContext(recovery), discordgo.WithRestRetries(0), discordgo.WithRetryOnRatelimit(false))
+		if err != nil {
+			return "", &uncertainReplyError{err}
+		}
+	}
+	if err != nil {
+		return "", err
+	}
+	var sent struct {
+		ID string `json:"id"`
+	}
+	if err := json.Unmarshal(response, &sent); err != nil {
+		return "", &sentReplyError{err}
+	}
+	if sent.ID == "" {
+		return "", &sentReplyError{errors.New("missing Discord message ID")}
+	}
+	return sent.ID, nil
+}
+
+type uncertainReplyError struct{ cause error }
+
+func (e *uncertainReplyError) Error() string {
+	return "reply delivery unknown after HTTP 504; check Discord before retrying: " + e.cause.Error()
 }
 
 type sentReplyError struct{ cause error }
@@ -188,14 +237,15 @@ func listen(ctx context.Context, s *store, d *discordgo.Session, ready chan<- st
 		ready <- struct{}{}
 	}
 	workerCtx, cancel := context.WithCancel(ctx)
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		if err := guestLoop(workerCtx, s, d); err != nil {
-			fail(err)
-		}
-	}()
-	defer func() { cancel(); <-done }()
+	var workers sync.WaitGroup
+	for _, loop := range []func(context.Context, *store, *discordgo.Session) error{guestLoop, outboxLoop} {
+		workers.Go(func() {
+			if err := loop(workerCtx, s, d); err != nil && workerCtx.Err() == nil {
+				fail(err)
+			}
+		})
+	}
+	defer func() { cancel(); workers.Wait() }()
 	select {
 	case <-ctx.Done():
 		return nil

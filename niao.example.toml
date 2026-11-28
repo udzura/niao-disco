@@ -1,0 +1,17 @@
+# Copy to niao.toml for local settings. Keep DISCORD_BOT_TOKEN in .env.
+[discord]
+# guild_id = "..."
+# channel_id = "..."
+# owner_id = "..."
+
+[local]
+# Relative paths use the working directory of niao-disco.
+# state_dir = ".niao-disco"
+
+[guest]
+# model = "your-installed-ollama-model"
+
+[sqlite]
+# Logical database size threshold. Omit to leave warnings disabled
+# unless NIAO_DB_WARN_MIB is set in the environment or .env.
+# warn_mib = 100

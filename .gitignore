@@ -38,3 +38,4 @@ go.work.sum
 # Local bot state and build
 .niao-disco/
 /niao-disco
+/niao.toml

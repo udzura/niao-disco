@@ -180,3 +180,117 @@ func TestMentionFeedback(t *testing.T) {
 		}
 	}
 }
+
+func TestReplyGatewayTimeout(t *testing.T) {
+	for _, tc := range []struct {
+		name                    string
+		firstStatus, lastStatus int
+		firstDelivered          bool
+	}{
+		{"already delivered", 504, 200, true},
+		{"missing", 504, 200, false},
+		{"still uncertain", 504, 504, false},
+		{"forbidden", 403, 403, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, err := openStore(config{"1", "2", "3", t.TempDir()})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer s.Close()
+			e := event{ID: "12", Guild: "1", Channel: "2", Author: "3", Role: "owner"}
+			if _, err := s.record(e); err != nil {
+				t.Fatal(err)
+			}
+			d, err := discordgo.New("Bot test")
+			if err != nil {
+				t.Fatal(err)
+			}
+			calls := 0
+			posted := map[string]bool{}
+			var first string
+			d.Client.Transport = transportFunc(func(r *http.Request) (*http.Response, error) {
+				raw, err := io.ReadAll(r.Body)
+				if err != nil {
+					t.Fatal(err)
+				}
+				var msg struct {
+					Nonce   string `json:"nonce"`
+					Enforce bool   `json:"enforce_nonce"`
+				}
+				if err := json.Unmarshal(raw, &msg); err != nil || msg.Nonce == "" || len(msg.Nonce) > 25 || !msg.Enforce {
+					t.Fatalf("invalid nonce payload: %s", raw)
+				}
+				calls++
+				status := tc.lastStatus
+				if calls == 1 {
+					first = string(raw)
+					status = tc.firstStatus
+					if tc.firstDelivered {
+						posted[msg.Nonce] = true
+					}
+				} else if calls > 2 || string(raw) != first {
+					t.Fatalf("unexpected recovery request %d: %s", calls, raw)
+				}
+				body := "{}"
+				if status == 200 {
+					posted[msg.Nonce] = true
+					body = `{"id":"42"}`
+				}
+				return &http.Response{StatusCode: status, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(body))}, nil
+			})
+			err = s.reply(context.Background(), d, e, "pong")
+			var uncertain *uncertainReplyError
+			if (err == nil) != (tc.lastStatus == 200) || errors.As(err, &uncertain) != (tc.lastStatus == 504) {
+				t.Fatalf("result: %v", err)
+			}
+			wantCalls := 1
+			if tc.firstStatus == 504 {
+				wantCalls = 2
+			}
+			var saved int
+			if err := s.QueryRow("SELECT count(*) FROM replies WHERE id='42' AND parent='12' AND content='pong'").Scan(&saved); err != nil {
+				t.Fatal(err)
+			}
+			if calls != wantCalls || saved != len(posted) {
+				t.Fatalf("calls=%d saved=%d posted=%d", calls, saved, len(posted))
+			}
+		})
+	}
+}
+
+func TestChatCommandRouting(t *testing.T) {
+	s, err := openStore(config{"1", "2", "3", t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	for _, author := range []string{"3", "4"} {
+		m := &discordgo.Message{ID: author, Author: &discordgo.User{ID: author}, GuildID: "1", ChannelID: "2", Content: "!chat　今日はどう？"}
+		e, ok := classify(s.cfg, "9", nil, m)
+		if !ok || e.Trigger != "chat" {
+			t.Fatal(e)
+		}
+		if prompt, ok := chatCommand(e.Content); !ok || prompt != "今日はどう？" {
+			t.Fatal(prompt)
+		}
+		if _, err := s.record(e); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.next("owner"); !errors.Is(err, sql.ErrNoRows) {
+			t.Fatal(err)
+		}
+		if err := s.ack(e.ID, "owner"); err == nil {
+			t.Fatal("owner acknowledged chat")
+		}
+		if got, err := s.next("guest"); err != nil || got != e {
+			t.Fatalf("chat inbox: %+v, %v", got, err)
+		}
+		if err := s.ack(e.ID, "guest"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, ok := chatCommand("!chatty"); ok {
+		t.Fatal("matched another command")
+	}
+}

@@ -1,0 +1,98 @@
+package main
+
+import (
+	"context"
+	"crypto/rand"
+	"database/sql"
+	"errors"
+	"fmt"
+	"log"
+	"strings"
+	"time"
+	"unicode/utf16"
+	"unicode/utf8"
+
+	"github.com/bwmarrin/discordgo"
+)
+
+const outboxSchema = `CREATE TABLE IF NOT EXISTS outbox (
+	id INTEGER PRIMARY KEY, guild TEXT NOT NULL, channel TEXT NOT NULL,
+	source TEXT NOT NULL, item_key TEXT NOT NULL, body TEXT NOT NULL, nonce TEXT NOT NULL,
+	state TEXT NOT NULL DEFAULT 'pending', message_id TEXT, retry_at INTEGER NOT NULL DEFAULT 0,
+	UNIQUE(guild,channel,source,item_key));
+	CREATE INDEX IF NOT EXISTS outbox_pending ON outbox(guild,channel,id) WHERE state='pending';`
+
+func (s *store) enqueue(ctx context.Context, source, key, body string) error {
+	if strings.TrimSpace(source) == "" || strings.TrimSpace(key) == "" {
+		return errors.New("enqueue requires --source and --key")
+	}
+	if !utf8.ValidString(body) || strings.TrimSpace(body) == "" || len(utf16.Encode([]rune(body))) > 2000 {
+		return errors.New("message must contain 1–2000 Discord text units of UTF-8 text")
+	}
+	_, err := s.ExecContext(ctx, `INSERT INTO outbox(guild,channel,source,item_key,body,nonce)
+		VALUES(?,?,?,?,?,?) ON CONFLICT(guild,channel,source,item_key) DO NOTHING`,
+		s.cfg.guild, s.cfg.channel, source, key, body, rand.Text()[:25])
+	return err
+}
+
+func outboxLoop(ctx context.Context, s *store, d *discordgo.Session) error {
+	// listen holds the exclusive listener lock. A leftover claim might already
+	// have reached Discord before the old process exited.
+	res, err := s.ExecContext(ctx, `UPDATE outbox SET state='uncertain' WHERE guild=? AND channel=? AND state='sending'`, s.cfg.guild, s.cfg.channel)
+	if err != nil {
+		return err
+	}
+	if n, err := res.RowsAffected(); err != nil {
+		return err
+	} else if n > 0 {
+		log.Printf("outbox: %d interrupted deliveries need verification", n)
+	}
+	for ctx.Err() == nil {
+		err := s.deliverNext(ctx, d)
+		if errors.Is(err, sql.ErrNoRows) {
+			select {
+			case <-ctx.Done():
+				return nil
+			case <-time.After(time.Second):
+			}
+		} else if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (s *store) deliverNext(ctx context.Context, d *discordgo.Session) error {
+	var id int64
+	var body, nonce string
+	err := s.QueryRowContext(ctx, `UPDATE outbox SET state='sending' WHERE id=(
+		SELECT id FROM outbox WHERE guild=? AND channel=? AND state='pending' AND retry_at<=?
+		ORDER BY id LIMIT 1) RETURNING id,body,nonce`, s.cfg.guild, s.cfg.channel, time.Now().UnixMilli()).Scan(&id, &body, &nonce)
+	if err != nil {
+		return err
+	}
+
+	messageID, sendErr := postMessage(ctx, d, s.cfg.channel, body, nil, nonce, discordgo.WithRestRetries(0), discordgo.WithRetryOnRatelimit(false))
+	state := "sent"
+	var retryAt int64
+	if sendErr != nil {
+		var limit *discordgo.RateLimitError
+		var rest *discordgo.RESTError
+		switch {
+		case errors.As(sendErr, &limit):
+			state = "pending"
+			retryAt = time.Now().Add(max(limit.RetryAfter, time.Second)).UnixMilli()
+		case errors.As(sendErr, &rest) && rest.Response.StatusCode >= 400 && rest.Response.StatusCode < 500:
+			state = "failed"
+		default:
+			state = "uncertain"
+		}
+		log.Printf("outbox item %d: %s: %v", id, state, sendErr)
+	}
+	// Persist a received acknowledgement even if the listener is shutting down.
+	_, err = s.Exec(`UPDATE outbox SET state=?,message_id=nullif(?,''),retry_at=? WHERE id=?`, state, messageID, retryAt, id)
+	if err != nil {
+		return fmt.Errorf("finish outbox item %d: %w", id, err)
+	}
+	return nil
+}

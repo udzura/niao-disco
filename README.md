@@ -17,10 +17,21 @@ Go 1.27.4、CGO と C コンパイラを使います。macOS で Homebrew の Go
 
 ```sh
 go build -o niao-disco .
-(umask 077 && cp -n .env.example .env)
+(umask 077 && cp -n .env.example .env && cp -n niao.example.toml niao.toml)
 ```
 
-ローカルのエディタで `.env` に Bot Token、サーバー ID、チャンネル ID、owner のユーザー ID を記入してください。CLI はカレントディレクトリの `.env` を読みます。シェルに設定済みの環境変数が優先されます。
+ローカルのエディタで `.env` に Bot Token を、`niao.toml` の `[discord]` にサーバー ID、チャンネル ID、owner のユーザー ID を文字列で記入してください。
+
+## ローカル設定
+
+リポジトリ直下の `niao.toml` を自動で読み込みます。ひな形は [niao.example.toml](niao.example.toml) です。Bot Token は引き続き `.env` または環境変数の `DISCORD_BOT_TOKEN` に設定します。各設定の優先順位はシェルの環境変数、TOML、`.env` の順です。既存の `.env` のみの構成でも起動できます。
+
+```toml
+[sqlite]
+warn_mib = 100
+```
+
+`./niao-disco local start --config /path/to/bot.toml` のように起動時にファイルを選べます。あとから手動で操作するときも同じファイルを指定します（例：`./niao-disco --config /path/to/bot.toml local restart`）。設定変更は restart で反映します。通知された Codex コマンドには選択したパスが引き継がれます。複数の設定を同時に運用する場合は、それぞれに別の `local.state_dir` を設定してください。相対パスは CLI の作業ディレクトリが基準です。既定の `niao.toml` は Git の管理対象外です。
 
 ## local mode の起動・停止
 
@@ -28,10 +39,12 @@ go build -o niao-disco .
 
 ```sh
 ./niao-disco local start      # 初回は現在の CODEX_THREAD_ID を使う
-./niao-disco local status     # listen / notify の稼働状態と保存済みの通知先
+./niao-disco local status     # listen / notify の稼働状態、保存済みの通知先、SQLite の論理サイズとファイル合計
 ./niao-disco local stop
 ./niao-disco local restart    # 同じ通知先で起動。停止状態からも使える
 ```
+
+owner は Discord で「@niao 今のステータスは？」と聞いても、稼働状況と SQLite の容量を確認できます。ファイル合計には DB 本体・WAL・SHM を含みます。
 
 通常のターミナルで初めて起動するときは `local start --thread UUID`、担当チャットを変更するときは `local restart --thread UUID` を使います。起動後はターミナルを閉じても動きます。ビルドや .env の変更後は restart で反映します。停止中も受信済みイベント・ack・通知先は状態ディレクトリ（既定は `.niao-disco`）に残ります。診断ログは同ディレクトリの `local.log` を確認してください。
 
@@ -65,8 +78,31 @@ printf '%s\n' pong | ./niao-disco send --reply-to MESSAGE_ID
 
 owner は Discord の送信者 ID で照合します。それ以外のユーザーの本文は owner の受信箱に入りません。guest の `ping` と挨拶は Go が直接返信します。その他の通常投稿は記録のみで、Bot 宛てのメンションにだけ雑談として応答します。
 
-自由文の雑談を試す場合はローカルで Ollama を起動し、インストール済みのモデル名を `NIAO_GUEST_MODEL` に設定して listener を再起動します。宛先は `127.0.0.1:11434/api/chat` 固定で、送る会話内容はその guest の今回の投稿だけです。ツール呼び出しはありません。モデル未設定なら対応できる挨拶と ping を案内します。[Ollama Chat API](https://docs.ollama.com/api/chat)
+指定チャンネルで `!chat 今日の気分は？` と投稿すると、owner も guest もメンションなしで Ollama と雑談できます。owner の通常のメンションは引き続き Codex が担当します。
+
+自由文の雑談を試す場合はローカルで Ollama を起動し、インストール済みのモデル名を TOML の `guest.model`（または `NIAO_GUEST_MODEL`）に設定して listener を再起動します。宛先は `127.0.0.1:11434/api/chat` 固定で、送る会話内容はその guest の今回の投稿だけです。ツール呼び出しはありません。モデル未設定なら対応できる挨拶と ping を案内します。[Ollama Chat API](https://docs.ollama.com/api/chat)
 
 ```sh
 go test ./...
 ```
+
+## SQLite の容量警告
+
+TOML の `sqlite.warn_mib`（または `NIAO_DB_WARN_MIB`）に正の整数を設定し、local mode を再起動すると有効になります。未設定または空欄なら無効です。通知プロセスは起動時とその後1時間ごとに論理サイズを測定します。閾値を超えたときだけ担当の Codex チャットに実測値を渡し、Codex が通知文を作って設定済みチャンネルに投稿します。担当チャットの再開を待つ場合があります。
+
+同じ超過が続く間は一度だけ投稿します。SQLite に状態を保持し、計測で閾値以下に戻ると次の超過で再通知します。通知文は `send-alert --id` の標準入力で渡します。送信中断などで送達が不明な場合は自動再送を抑止します。
+
+## 外部プロセスからの投稿
+
+設定した Discord チャンネルに投稿する本文を標準入力で渡します。
+
+```sh
+printf '%s\n' '新しい記事が公開されました https://example.org/posts/42' |
+  ./niao-disco enqueue --source news --key article-42
+```
+
+コマンドが成功すると SQLite への登録が完了します。listener が停止中でも登録でき、次回起動すると未送信の投稿を処理します。生産側と listener には同じ設定ファイルと状態ディレクトリを指定してください。本文は空白のみを除く UTF-16 換算 2000 単位までで、メンション通知は無効です。
+
+同じ宛先・source・key で再登録しても最初の本文を保持します。送信済みの行も重複判定に使います。送信結果は SQLite の `outbox` の `state` と `message_id` で確認できます。
+
+レート制限時は指定の待ち時間後に再試行します。504 では保存済みの nonce で一度だけ再確認します。送達が不明な場合や送信中に listener が終了した場合は `uncertain`、権限不足などで拒否された場合は `failed` として保持します。これらの行は Discord 側と照合してから扱ってください。
