@@ -76,7 +76,7 @@ func (s *store) reply(ctx context.Context, d *discordgo.Session, e event, body s
 		return errors.New("reply must contain 1–2000 Discord text units")
 	}
 	m := discordgo.Message{ID: e.ID, ChannelID: e.Channel, GuildID: e.Guild}
-	id, err := postMessage(ctx, d, e.Channel, body, m.Reference(), rand.Text()[:25])
+	id, err := postMessage(ctx, d, e.Channel, body, m.Reference(), "", rand.Text()[:25])
 	if err != nil {
 		return err
 	}
@@ -86,14 +86,18 @@ func (s *store) reply(ctx context.Context, d *discordgo.Session, e event, body s
 	return nil
 }
 
-func postMessage(ctx context.Context, d *discordgo.Session, channel, body string, ref *discordgo.MessageReference, nonce string, options ...discordgo.RequestOption) (string, error) {
+func postMessage(ctx context.Context, d *discordgo.Session, channel, body string, ref *discordgo.MessageReference, mentionUser, nonce string, options ...discordgo.RequestOption) (string, error) {
+	mentions := &discordgo.MessageAllowedMentions{Parse: []discordgo.AllowedMentionType{}}
+	if mentionUser != "" {
+		mentions.Users = []string{mentionUser}
+	}
 	payload := struct {
 		discordgo.MessageSend
 		Nonce        string `json:"nonce"`
 		EnforceNonce bool   `json:"enforce_nonce"`
 	}{
 		MessageSend: discordgo.MessageSend{Content: body, Reference: ref,
-			AllowedMentions: &discordgo.MessageAllowedMentions{Parse: []discordgo.AllowedMentionType{}}},
+			AllowedMentions: mentions},
 		Nonce: nonce, EnforceNonce: true,
 	}
 	endpoint := discordgo.EndpointChannelMessages(channel)

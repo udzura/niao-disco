@@ -153,3 +153,32 @@ func TestNewsWaitsForCodex(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestGitHubPollerMentionsOnlyOwner(t *testing.T) {
+	s, err := openStore(config{"1", "2", "3", t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	d, err := discordgo.New("Bot test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	d.Client.Transport = transportFunc(func(r *http.Request) (*http.Response, error) {
+		var msg discordgo.MessageSend
+		if err := json.NewDecoder(r.Body).Decode(&msg); err != nil {
+			t.Fatal(err)
+		}
+		if msg.Content != "<@3> title @everyone <@4>" || msg.AllowedMentions == nil || len(msg.AllowedMentions.Parse) != 0 || strings.Join(msg.AllowedMentions.Users, ",") != "3" {
+			t.Fatal(msg)
+		}
+		return &http.Response{StatusCode: 200, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(`{"id":"42"}`))}, nil
+	})
+	ctx := context.Background()
+	if err := s.enqueue(ctx, "github-poller", "example", "title @everyone <@4>"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.deliverNext(ctx, d); err != nil {
+		t.Fatal(err)
+	}
+}

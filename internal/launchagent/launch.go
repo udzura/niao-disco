@@ -1,4 +1,4 @@
-package main
+package launchagent
 
 import (
 	"bytes"
@@ -13,12 +13,12 @@ import (
 	"text/template"
 )
 
-const label = "jp.niao.rss-watcher"
+type Agent struct{ Label, StateDir, LogName string }
 
 var agentTemplate = template.Must(template.New("agent").Parse(`<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
-<key>Label</key><string>` + label + `</string>
+<key>Label</key><string>{{html .Label}}</string>
 <key>ProgramArguments</key><array><string>{{html .Exe}}</string><string>run</string><string>--config</string><string>{{html .Config}}</string></array>
 <key>WorkingDirectory</key><string>{{html .Dir}}</string>
 <key>StartInterval</key><integer>{{.Interval}}</integer>
@@ -29,7 +29,7 @@ var agentTemplate = template.Must(template.New("agent").Parse(`<?xml version="1.
 
 type launchctl func(...string) (string, error)
 
-func manage(ctx context.Context, action, path, exe string, interval int) error {
+func (a Agent) Manage(ctx context.Context, action, path, exe string, interval int) error {
 	if runtime.GOOS != "darwin" {
 		return errors.New("launchd management requires macOS")
 	}
@@ -41,10 +41,11 @@ func manage(ctx context.Context, action, path, exe string, interval int) error {
 		out, err := exec.CommandContext(ctx, "/bin/launchctl", args...).CombinedOutput()
 		return string(out), err
 	}
-	return manageAgent(action, path, exe, interval, home, fmt.Sprintf("gui/%d", os.Getuid()), ctl)
+	return a.manageAgent(action, path, exe, interval, home, fmt.Sprintf("gui/%d", os.Getuid()), ctl)
 }
 
-func manageAgent(action, path, exe string, interval int, home, domain string, ctl launchctl) error {
+func (a Agent) manageAgent(action, path, exe string, interval int, home, domain string, ctl launchctl) error {
+	label := a.Label
 	plist := filepath.Join(home, "Library", "LaunchAgents", label+".plist")
 	target := domain + "/" + label
 	current, err := os.ReadFile(plist)
@@ -94,15 +95,15 @@ func manageAgent(action, path, exe string, interval int, home, domain string, ct
 		return nil
 	case "enable":
 		dir := filepath.Dir(path)
-		state := filepath.Join(dir, ".niao-rss")
+		state := filepath.Join(dir, a.StateDir)
 		if err := os.MkdirAll(state, 0700); err != nil {
 			return err
 		}
 		var b bytes.Buffer
 		if err := agentTemplate.Execute(&b, struct {
-			Exe, Config, Dir, Log string
-			Interval              int
-		}{exe, path, dir, filepath.Join(state, "watcher.log"), interval}); err != nil {
+			Label, Exe, Config, Dir, Log string
+			Interval                     int
+		}{label, exe, path, dir, filepath.Join(state, a.LogName), interval}); err != nil {
 			return err
 		}
 		changed := !bytes.Equal(current, b.Bytes())

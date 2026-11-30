@@ -42,3 +42,6 @@ go.work.sum
 /niao-rss-watcher
 /rss.toml
 .niao-rss/
+/github-poller
+/github-poller.toml
+.github-poller/

@@ -14,7 +14,10 @@ import (
 	"syscall"
 
 	"github.com/BurntSushi/toml"
+	"github.com/udzura/niao-disco/internal/launchagent"
 )
+
+var agent = launchagent.Agent{Label: "jp.niao.rss-watcher", StateDir: ".niao-rss", LogName: "watcher.log"}
 
 type feed struct{ Name, URL string }
 type config struct {
@@ -79,9 +82,9 @@ func run(ctx context.Context, args []string) error {
 		if args[0] == "run" {
 			return poll(ctx, c, filepath.Dir(path), bot)
 		}
-		return manage(ctx, "enable", path, exe, c.Interval)
+		return agent.Manage(ctx, "enable", path, exe, c.Interval)
 	case "status", "disable":
-		return manage(ctx, args[0], path, "", 0)
+		return agent.Manage(ctx, args[0], path, "", 0)
 	default:
 		return errors.New(usage)
 	}

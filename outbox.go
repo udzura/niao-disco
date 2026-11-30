@@ -27,6 +27,9 @@ func (s *store) enqueue(ctx context.Context, source, key, body string) error {
 	if strings.TrimSpace(source) == "" || strings.TrimSpace(key) == "" {
 		return errors.New("enqueue requires --source and --key")
 	}
+	if source == "github-poller" {
+		body = "<@" + s.cfg.owner + "> " + body
+	}
 	if err := validateOutboxBody(body); err != nil {
 		return err
 	}
@@ -76,16 +79,20 @@ func outboxLoop(ctx context.Context, s *store, d *discordgo.Session) error {
 
 func (s *store) deliverNext(ctx context.Context, d *discordgo.Session) error {
 	var id int64
-	var body, nonce string
+	var body, nonce, source string
 	err := s.QueryRowContext(ctx, `UPDATE outbox SET state='sending' WHERE id=(
 		SELECT id FROM outbox WHERE guild=? AND channel=? AND state='pending' AND retry_at<=?
 		AND (source<>'news' OR EXISTS(SELECT 1 FROM news_summaries WHERE item=outbox.id))
-		ORDER BY id LIMIT 1) RETURNING id,coalesce((SELECT news_summaries.body FROM news_summaries WHERE item=outbox.id),body),nonce`, s.cfg.guild, s.cfg.channel, time.Now().UnixMilli()).Scan(&id, &body, &nonce)
+		ORDER BY id LIMIT 1) RETURNING id,coalesce((SELECT news_summaries.body FROM news_summaries WHERE item=outbox.id),body),nonce,source`, s.cfg.guild, s.cfg.channel, time.Now().UnixMilli()).Scan(&id, &body, &nonce, &source)
 	if err != nil {
 		return err
 	}
 
-	messageID, sendErr := postMessage(ctx, d, s.cfg.channel, body, nil, nonce, discordgo.WithRestRetries(0), discordgo.WithRetryOnRatelimit(false))
+	var mentionUser string
+	if source == "github-poller" {
+		mentionUser = s.cfg.owner
+	}
+	messageID, sendErr := postMessage(ctx, d, s.cfg.channel, body, nil, mentionUser, nonce, discordgo.WithRestRetries(0), discordgo.WithRetryOnRatelimit(false))
 	state := "sent"
 	var retryAt int64
 	if sendErr != nil {

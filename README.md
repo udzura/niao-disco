@@ -129,3 +129,24 @@ cp rss.example.toml rss.toml
 設定パスは `run --config /path/to/rss.toml` や `enable --config /path/to/rss.toml` で指定できます。watcher は自身と同じディレクトリの `niao-disco enqueue` を購読設定のディレクトリで実行します。そこに listener と同じ `niao.toml` と必要な `.env` を置き、同じ outbox を使ってください。Discord へ配信するには outbox 対応版の listener を起動します。
 
 LaunchAgent はログインユーザーごとに1件です。購読先は巡回ごとに読み直します。間隔（既定600秒）、設定パス、実行ファイルの場所を変えたときは `enable` を再実行してください。`status` の `installed` は plist の有無、`loaded` は登録状態、`disabled` は無効化指定です。巡回の合間はプロセスが終了していても登録中なら次回実行されます。既読データと診断ログは購読設定と同じディレクトリの `.niao-rss/` に保存します。
+
+## GitHub の PR・Issue 通知
+
+```sh
+go build -o niao-disco .
+go build -o github-poller ./cmd/github-poller
+cp github-poller.example.toml github-poller.toml
+```
+
+`github-poller.toml` の `repos` に監視先を列挙します。
+
+```toml
+interval_seconds = 3600
+repos = ["owner/repo-a", "owner/repo-b"]
+```
+
+- `./github-poller run` で1回巡回します。リポジトリを追加した初回は、その時点の最新項目を既読の基準として記録します。以降は作成日時で新着を取得し、その間に閉じた Issue やマージ済み PR も通知します。
+- macOS の毎時巡回は `./github-poller enable`、確認は `status`、停止は `disable`。設定パスは各コマンドの `--config PATH` で変更できます。購読一覧は毎回読み直します。間隔変更後は再度 enable してください。
+- 公開リポジトリは認証なしでも取得できます。非公開リポジトリや匿名 API のレート制限を避けたい場合は、対象リポジトリを読み取れるトークンを環境変数 `GITHUB_POLLER_TOKEN` または設定と同じディレクトリの `.env` に設定します。トークンはローカルに保管してください。
+- 新着は1回の巡回でまとめて Discord に送り、設定済みの owner に1回メンションします。2000文字を超える場合は分割し、続きはメンションしません。公開・非公開にかかわらず、指定したリポジトリのタイトルとリンクが Bot の設定チャンネルに届きます。
+- Bot と poller のバイナリは同じディレクトリに置きます。poller は設定ディレクトリから `niao-disco enqueue` を実行するので、listener と同じ送信先・状態ディレクトリを使うよう設定してください。巡回位置・配信待ちの報告と LaunchAgent のログは `.github-poller/` に保存します。
