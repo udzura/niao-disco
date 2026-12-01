@@ -9,12 +9,17 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
+	"time"
 
 	_ "github.com/mattn/go-sqlite3"
 )
 
-type config struct{ guild, channel, owner, dir string }
+type config struct {
+	guild, channel, owner, dir string
+	trusted                    []string
+}
 
 func readConfig() (config, error) {
 	var c config
@@ -30,6 +35,16 @@ func readConfig() (config, error) {
 			return c, fmt.Errorf("set %s to a Discord numeric ID", item.name)
 		}
 		*item.dest = v
+	}
+	if raw := os.Getenv("NIAO_TRUSTED_IDS"); raw != "" {
+		if err := json.Unmarshal([]byte(raw), &c.trusted); err != nil {
+			return c, err
+		}
+	}
+	for _, id := range c.trusted {
+		if !snowflake(id) || id == c.owner {
+			return c, errors.New("trusted_user_ids must contain non-owner Discord user IDs")
+		}
 	}
 	c.dir = stateDirectory()
 	return c, nil
@@ -80,7 +95,7 @@ func openStore(c config) (*store, error) {
 		CREATE INDEX IF NOT EXISTS inbox ON events(guild,channel,role,pending,seq);
 		CREATE TABLE IF NOT EXISTS replies (
 			id TEXT PRIMARY KEY NOT NULL, parent TEXT NOT NULL REFERENCES events(id), content TEXT NOT NULL);
-		CREATE INDEX IF NOT EXISTS replies_parent ON replies(parent);` + outboxSchema)
+		CREATE INDEX IF NOT EXISTS replies_parent ON replies(parent);` + outboxSchema + mentionSchema)
 	if err != nil {
 		db.Close()
 		return nil, err
@@ -89,17 +104,56 @@ func openStore(c config) (*store, error) {
 }
 
 func (s *store) record(e event) (bool, error) {
+	return s.recordAt(e, time.Now())
+}
+
+const mentionWindow = 5 * time.Hour
+const mentionLimit = 10
+const mentionSchema = `CREATE TABLE IF NOT EXISTS trusted_mentions (
+	guild TEXT NOT NULL, channel TEXT NOT NULL, author TEXT NOT NULL,
+	start_ms INTEGER NOT NULL, attempts INTEGER NOT NULL, notified_thread TEXT NOT NULL DEFAULT '',
+	PRIMARY KEY(guild,channel,author));`
+
+func (s *store) recordAt(e event, now time.Time) (bool, error) {
 	data, err := json.Marshal(e)
 	if err != nil {
 		return false, err
 	}
-	res, err := s.Exec(`INSERT INTO events(id,guild,channel,author,role,pending,payload)
+	tx, err := s.Begin()
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback()
+	res, err := tx.Exec(`INSERT INTO events(id,guild,channel,author,role,pending,payload)
 		VALUES(?,?,?,?,?,?,?) ON CONFLICT(id) DO NOTHING`, e.ID, e.Guild, e.Channel, e.Author, e.Role, e.Trigger != "", string(data))
 	if err != nil {
 		return false, err
 	}
 	n, err := res.RowsAffected()
-	return n == 1, err
+	if err != nil || n == 0 {
+		return false, err
+	}
+	accepted := true
+	if e.Role == "trusted" && e.Mentioned {
+		var attempts int
+		err = tx.QueryRow(`INSERT INTO trusted_mentions(guild,channel,author,start_ms,attempts) VALUES(?,?,?,?,1)
+			ON CONFLICT(guild,channel,author) DO UPDATE SET
+			  attempts=CASE WHEN start_ms<=?5 THEN 1 ELSE attempts+1 END,
+			  notified_thread=CASE WHEN start_ms<=?5 THEN '' ELSE notified_thread END,
+			  start_ms=CASE WHEN start_ms<=?5 THEN excluded.start_ms ELSE start_ms END
+			RETURNING attempts`, e.Guild, e.Channel, e.Author, now.UnixMilli(), now.Add(-mentionWindow).UnixMilli()).Scan(&attempts)
+		if err != nil {
+			return false, err
+		}
+		if attempts > mentionLimit {
+			accepted = false
+			_, err = tx.Exec(`UPDATE events SET pending=0,payload=json_set(payload,'$.rate_limited',1,'$.content','') WHERE id=?`, e.ID)
+			if err != nil {
+				return false, err
+			}
+		}
+	}
+	return accepted, tx.Commit()
 }
 
 func decode(row *sql.Row) (event, error) {
@@ -114,26 +168,57 @@ func decode(row *sql.Row) (event, error) {
 
 // Keep the author's role in the log while routing explicit chat to Ollama.
 // Older events can lack a trigger, hence SQLite's null-safe IS NOT.
-const ownerInbox = `role='owner' AND author=? AND json_extract(payload,'$.trigger') IS NOT 'chat'`
+const codexTrigger = `json_extract(payload,'$.trigger') IS NOT 'chat' AND json_extract(payload,'$.rate_limited') IS NOT 1`
 
-func inboxFilter(role string) string {
-	switch role {
+// A recorded role must still match the current allowlist. Registration never
+// promotes a user's old guest messages into the Codex inbox.
+func (s *store) inbox(scope string) (string, string) {
+	switch scope {
+	case "session":
+		roles := map[string]string{s.cfg.owner: "owner"}
+		for _, id := range s.cfg.trusted {
+			roles[id] = "trusted"
+		}
+		allowed, _ := json.Marshal(roles)
+		return "EXISTS(SELECT 1 FROM json_each(?) AS a WHERE a.key=events.author AND a.value=events.role) AND " + codexTrigger, string(allowed)
 	case "owner":
-		return ownerInbox
+		return "role='owner' AND author=? AND " + codexTrigger, s.cfg.owner
 	case "guest":
-		return `((role='guest' AND author<>?1) OR (role='owner' AND author=?1 AND json_extract(payload,'$.trigger')='chat'))`
+		return `((role='guest' AND author<>?1) OR ((role='owner' AND author=?1 OR role='trusted' AND author<>?1) AND json_extract(payload,'$.trigger')='chat'))`, s.cfg.owner
 	default:
-		return "0"
+		if slices.Contains(s.cfg.trusted, scope) {
+			return "role='trusted' AND author=? AND " + codexTrigger, scope
+		}
+		return "0 AND author=?", ""
 	}
 }
 
-func (s *store) next(role string) (event, error) {
-	return decode(s.QueryRow(`SELECT payload FROM events WHERE `+inboxFilter(role)+` AND guild=?2 AND channel=?3 AND pending=1 ORDER BY seq LIMIT 1`,
-		s.cfg.owner, s.cfg.guild, s.cfg.channel))
+func (s *store) next(scope string) (event, error) {
+	filter, author := s.inbox(scope)
+	return decode(s.QueryRow(`SELECT payload FROM events WHERE `+filter+` AND guild=?2 AND channel=?3 AND pending=1 ORDER BY seq LIMIT 1`,
+		author, s.cfg.guild, s.cfg.channel))
 }
 
-func (s *store) ack(id, role string) error {
-	res, err := s.Exec(`UPDATE events SET pending=0 WHERE `+inboxFilter(role)+` AND guild=?2 AND channel=?3 AND id=?4`, s.cfg.owner, s.cfg.guild, s.cfg.channel, id)
+// A chat turn can only reply to or acknowledge the request currently at the
+// head of its shared inbox, even if its text cites a different message ID.
+func (s *store) currentMessage(id string) (event, error) {
+	e, err := s.next("session")
+	if err == nil && e.ID != id {
+		return event{}, errors.New("message is not the current Codex request")
+	}
+	return e, err
+}
+
+func (s *store) ackCurrent(id string) error {
+	if _, err := s.currentMessage(id); err != nil {
+		return err
+	}
+	return s.ack(id, "session")
+}
+
+func (s *store) ack(id, scope string) error {
+	filter, author := s.inbox(scope)
+	res, err := s.Exec(`UPDATE events SET pending=0 WHERE `+filter+` AND guild=?2 AND channel=?3 AND id=?4`, author, s.cfg.guild, s.cfg.channel, id)
 	if err != nil {
 		return err
 	}

@@ -22,7 +22,7 @@ func TestSizeWarningCycle(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "codex"), []byte("#!/bin/sh\nprintf '%s\\n' \"$6\" >> \"$REQUESTS\"\n"), 0700); err != nil {
 		t.Fatal(err)
 	}
-	s, err := openStore(config{"1", "2", "3", dir})
+	s, err := openStore(config{guild: "1", channel: "2", owner: "3", dir: dir})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -36,6 +36,8 @@ func classify(c config, bot string, roles []string, m *discordgo.Message) (event
 	e := event{ID: m.ID, Guild: m.GuildID, Channel: m.ChannelID, Author: m.Author.ID, Role: "guest", Content: m.Content, Time: m.Timestamp.UTC().Format(time.RFC3339Nano)}
 	if e.Author == c.owner {
 		e.Role = "owner"
+	} else if slices.Contains(c.trusted, e.Author) {
+		e.Role = "trusted"
 	}
 	if m.Type == discordgo.MessageTypeReply && m.MessageReference != nil {
 		e.ReplyTo = m.MessageReference.MessageID

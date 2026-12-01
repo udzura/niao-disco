@@ -1,0 +1,82 @@
+package main
+
+import (
+	"database/sql"
+	"errors"
+	"os"
+	"path/filepath"
+	"strconv"
+	"testing"
+	"time"
+)
+
+func TestTrustedMentionWindow(t *testing.T) {
+	c := config{guild: "1", channel: "2", owner: "3", dir: t.TempDir(), trusted: []string{"4", "5"}}
+	s, err := openStore(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	start := time.Now().Truncate(time.Millisecond)
+	e := event{Guild: "1", Channel: "2", Author: "4", Role: "trusted", Trigger: "mention", Mentioned: true, Content: "example"}
+	record := func(id int, when time.Time, want bool) {
+		t.Helper()
+		e.ID = strconv.Itoa(id)
+		if ok, err := s.recordAt(e, when); err != nil || ok != want {
+			t.Fatalf("%s accepted=%t want=%t: %v", e.ID, ok, want, err)
+		}
+	}
+	record(100, start, true)
+	record(100, start, false)
+	for i := 1; i < 10; i++ {
+		record(100+i, start.Add(time.Minute*time.Duration(i)), true)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	s, err = openStore(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	record(110, start.Add(5*time.Hour-time.Millisecond), false)
+	if _, err := s.sessionMessage("110", "session"); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatal("blocked mention visible", err)
+	}
+	var pending int
+	if err := s.QueryRow("SELECT pending FROM events WHERE id='110'").Scan(&pending); err != nil || pending != 0 {
+		t.Fatal(pending, err)
+	}
+	// A burst wakes the safety reviewer once even after another rejection.
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "codex"), []byte("#!/bin/sh\ncase \"$6\" in *'11 回'*'local stop'*) exit 0;; *) exit 1;; esac\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir)
+	if err := notifyMentionLimit(t.Context(), s, "thread"); err != nil {
+		t.Fatal(err)
+	}
+	record(111, start.Add(5*time.Hour-time.Millisecond), false)
+	if err := notifyMentionLimit(t.Context(), s, "thread"); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatal(err)
+	}
+	e.Author = "5"
+	record(112, start, true)
+	e.Author = "3"
+	e.Role = "owner"
+	for i := 120; i < 132; i++ {
+		record(i, start, true)
+	}
+	e.Author = "4"
+	e.Role = "trusted"
+	e.Trigger = "ping"
+	e.Mentioned = false
+	record(132, start, true)
+	e.Trigger = "mention"
+	e.Mentioned = true
+	record(133, start.Add(5*time.Hour), true)
+	var count int
+	var began int64
+	if err := s.QueryRow("SELECT attempts,start_ms FROM trusted_mentions WHERE author='4'").Scan(&count, &began); err != nil || count != 1 || began != start.Add(5*time.Hour).UnixMilli() {
+		t.Fatal(count, began, err)
+	}
+}

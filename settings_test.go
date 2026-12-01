@@ -32,7 +32,7 @@ func TestFileSettingsPrecedence(t *testing.T) {
 		t.Fatal(err)
 	}
 	c, err := readConfig()
-	if err != nil || c != (config{"4", "9", "3", "state"}) {
+	if err != nil || c.guild != "4" || c.channel != "9" || c.owner != "3" || c.dir != "state" {
 		t.Fatalf("config: %+v %v", c, err)
 	}
 	if n, err := warningThreshold(); n != 2*mib || err != nil {

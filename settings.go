@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -16,9 +17,11 @@ import (
 // as the legacy .env file, so foreground commands and workers share one loader.
 type fileSettings struct {
 	Discord struct {
-		Guild   string `toml:"guild_id"`
-		Channel string `toml:"channel_id"`
-		Owner   string `toml:"owner_id"`
+		Guild         string            `toml:"guild_id"`
+		Channel       string            `toml:"channel_id"`
+		Owner         string            `toml:"owner_id"`
+		TrustedIDs    []string          `toml:"trusted_user_ids"`
+		LegacyTrusted map[string]string `toml:"trusted"`
 	} `toml:"discord"`
 	Local struct {
 		StateDir string `toml:"state_dir"`
@@ -54,6 +57,17 @@ func loadSettings(path string) error {
 		// Existing installations may have only a .env file.
 	default:
 		return fmt.Errorf("load %s: %w", path, err)
+	}
+	ids := settings.Discord.TrustedIDs
+	for id := range settings.Discord.LegacyTrusted {
+		ids = append(ids, id)
+	}
+	trusted, err := json.Marshal(ids)
+	if err != nil {
+		return err
+	}
+	if err := os.Setenv("NIAO_TRUSTED_IDS", string(trusted)); err != nil {
+		return err
 	}
 	values := map[string]string{
 		"DISCORD_GUILD_ID":   settings.Discord.Guild,

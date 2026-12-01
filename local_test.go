@@ -18,7 +18,7 @@ type transportFunc func(*http.Request) (*http.Response, error)
 func (f transportFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
 func TestLocalMode(t *testing.T) {
-	c := config{"1", "2", "3", t.TempDir()}
+	c := config{guild: "1", channel: "2", owner: "3", dir: t.TempDir()}
 	s, err := openStore(c)
 	if err != nil {
 		t.Fatal(err)
@@ -135,7 +135,7 @@ func TestRoleMentions(t *testing.T) {
 }
 
 func TestMentionFeedback(t *testing.T) {
-	s, err := openStore(config{"1", "2", "3", t.TempDir()})
+	s, err := openStore(config{guild: "1", channel: "2", owner: "3", dir: t.TempDir()})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -193,7 +193,7 @@ func TestReplyGatewayTimeout(t *testing.T) {
 		{"forbidden", 403, 403, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			s, err := openStore(config{"1", "2", "3", t.TempDir()})
+			s, err := openStore(config{guild: "1", channel: "2", owner: "3", dir: t.TempDir()})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -260,7 +260,7 @@ func TestReplyGatewayTimeout(t *testing.T) {
 }
 
 func TestChatCommandRouting(t *testing.T) {
-	s, err := openStore(config{"1", "2", "3", t.TempDir()})
+	s, err := openStore(config{guild: "1", channel: "2", owner: "3", dir: t.TempDir()})
 	if err != nil {
 		t.Fatal(err)
 	}

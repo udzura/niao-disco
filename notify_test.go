@@ -10,7 +10,7 @@ import (
 )
 
 func TestNotifyPending(t *testing.T) {
-	s, err := openStore(config{"1", "2", "3", t.TempDir()})
+	s, err := openStore(config{guild: "1", channel: "2", owner: "3", dir: t.TempDir()})
 	if err != nil {
 		t.Fatal(err)
 	}

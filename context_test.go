@@ -11,7 +11,7 @@ import (
 )
 
 func TestContextAfterHandoff(t *testing.T) {
-	c := config{"1", "2", "3", t.TempDir()}
+	c := config{guild: "1", channel: "2", owner: "3", dir: t.TempDir()}
 	s, err := openStore(c)
 	if err != nil {
 		t.Fatal(err)
@@ -62,7 +62,7 @@ func TestContextAfterHandoff(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer reader.Close()
-	messages, err := reader.conversation("122")
+	messages, err := reader.conversation("122", "owner")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -78,7 +78,7 @@ func TestContextAfterHandoff(t *testing.T) {
 		t.Fatal(messages[1])
 	}
 	for _, id := range []string{"116", "118", "120", "999"} {
-		if _, err := reader.conversation(id); !errors.Is(err, sql.ErrNoRows) {
+		if _, err := reader.conversation(id, "owner"); !errors.Is(err, sql.ErrNoRows) {
 			t.Errorf("out-of-scope target %s: %v", id, err)
 		}
 	}
@@ -90,7 +90,7 @@ func TestContextAfterHandoff(t *testing.T) {
 }
 
 func TestContextOnExistingDatabase(t *testing.T) {
-	c := config{"1", "2", "3", t.TempDir()}
+	c := config{guild: "1", channel: "2", owner: "3", dir: t.TempDir()}
 	db, err := sql.Open("sqlite3", c.dir+"/events.sqlite3")
 	if err != nil {
 		t.Fatal(err)
@@ -107,7 +107,7 @@ func TestContextOnExistingDatabase(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer s.Close()
-	got, err := s.conversation("10")
+	got, err := s.conversation("10", "owner")
 	if err != nil || len(got) != 1 || got[0].Content != "old" {
 		t.Fatalf("legacy context: %v %v", got, err)
 	}

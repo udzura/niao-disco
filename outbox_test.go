@@ -17,7 +17,7 @@ import (
 
 func TestOutboxDelivery(t *testing.T) {
 	ctx := context.Background()
-	c := config{"1", "2", "3", t.TempDir()}
+	c := config{guild: "1", channel: "2", owner: "3", dir: t.TempDir()}
 	s, err := openStore(c)
 	if err != nil {
 		t.Fatal(err)
@@ -101,7 +101,7 @@ func TestNewsWaitsForCodex(t *testing.T) {
 	} {
 		t.Run(tc.source, func(t *testing.T) {
 			ctx := context.Background()
-			s, err := openStore(config{"1", "2", "3", t.TempDir()})
+			s, err := openStore(config{guild: "1", channel: "2", owner: "3", dir: t.TempDir()})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -165,7 +165,7 @@ func TestNewsWaitsForCodex(t *testing.T) {
 }
 
 func TestGitHubPollerMentionsOnlyOwner(t *testing.T) {
-	s, err := openStore(config{"1", "2", "3", t.TempDir()})
+	s, err := openStore(config{guild: "1", channel: "2", owner: "3", dir: t.TempDir()})
 	if err != nil {
 		t.Fatal(err)
 	}

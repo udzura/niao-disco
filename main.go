@@ -98,13 +98,21 @@ func run(ctx context.Context, args []string) error {
 	case "notify":
 		return notifyOwner(ctx, s, thread, nil)
 	case "ack":
-		return s.ack(flags.Arg(0), "owner")
+		return s.ackCurrent(flags.Arg(0))
 	case "next":
 		deadline := time.Now().Add(wait)
 		for {
-			e, err := s.next("owner")
+			e, err := s.next("session")
 			if err == nil {
-				return json.NewEncoder(os.Stdout).Encode(e)
+				permission := ownerPolicy
+				if e.Role == "trusted" {
+					permission = trustedPolicy
+				}
+				return json.NewEncoder(os.Stdout).Encode(struct {
+					event
+					Permission string `json:"permission"`
+					ResponseTo string `json:"respond_to_message_id"`
+				}{e, permission, e.ID})
 			}
 			if !errors.Is(err, sql.ErrNoRows) {
 				return err
@@ -126,7 +134,7 @@ func run(ctx context.Context, args []string) error {
 		}
 		return listen(ctx, s, d, nil)
 	case "context":
-		messages, err := s.conversation(target)
+		messages, err := s.conversation(target, "session")
 		if err != nil {
 			return err
 		}
@@ -160,9 +168,9 @@ func run(ctx context.Context, args []string) error {
 		if cmd == "send-alert" {
 			return s.sendWarning(ctx, d, target, strings.TrimSuffix(string(body), "\n"))
 		}
-		e, err := s.ownerMessage(target)
+		e, err := s.currentMessage(target)
 		if err != nil {
-			return fmt.Errorf("find original owner message: %w", err)
+			return fmt.Errorf("find original session message: %w", err)
 		}
 		return s.reply(ctx, d, e, strings.TrimSuffix(string(body), "\n"))
 	}
