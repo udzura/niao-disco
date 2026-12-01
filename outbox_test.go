@@ -95,62 +95,72 @@ func TestOutboxDelivery(t *testing.T) {
 }
 
 func TestNewsWaitsForCodex(t *testing.T) {
-	ctx := context.Background()
-	s, err := openStore(config{"1", "2", "3", t.TempDir()})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer s.Close()
-	if _, err := s.Exec(notificationSchema); err != nil {
-		t.Fatal(err)
-	}
-	if err := s.enqueue(ctx, "news", "a", "original"); err != nil {
-		t.Fatal(err)
-	}
-	// A pending item created by an older producer must wait too.
-	if _, err := s.Exec("UPDATE outbox SET state='pending'"); err != nil {
-		t.Fatal(err)
-	}
-	if err := s.deliverNext(ctx, nil); !errors.Is(err, sql.ErrNoRows) {
-		t.Fatal(err)
-	}
-	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, "codex"), []byte("#!/bin/sh\ncase \"$6\" in *サブエージェント*model=gpt-6.2-sol*reasoning_effort=xhigh*fork_turns=none*news-summary*) exit 0;; *) exit 1;; esac\n"), 0700); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("PATH", dir)
-	if err := notifyNews(ctx, s, "test"); err != nil {
-		t.Fatal(err)
-	}
-	if err := notifyNews(ctx, s, "test"); !errors.Is(err, sql.ErrNoRows) {
-		t.Fatal(err)
-	}
-	var token string
-	if err := s.QueryRow("SELECT nonce FROM outbox").Scan(&token); err != nil {
-		t.Fatal(err)
-	}
-	if err := s.finishNews(ctx, token, "summary"); err != nil {
-		t.Fatal(err)
-	}
-	if err := s.finishNews(ctx, token, "overwrite"); err == nil {
-		t.Fatal("replaced summary")
-	}
-	d, err := discordgo.New("Bot test")
-	if err != nil {
-		t.Fatal(err)
-	}
-	d.Client.Transport = transportFunc(func(r *http.Request) (*http.Response, error) {
-		var msg discordgo.MessageSend
-		if err := json.NewDecoder(r.Body).Decode(&msg); err != nil || msg.Content != "summary" {
-			t.Fatal(msg.Content, err)
-		}
-		return &http.Response{StatusCode: 200, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(`{"id":"42"}`))}, nil
-	})
-	if err := s.deliverNext(ctx, d); err != nil {
-		t.Fatal(err)
-	}
-	if err := s.deliverNext(ctx, d); !errors.Is(err, sql.ErrNoRows) {
-		t.Fatal(err)
+	for _, tc := range []struct{ source, input, want string }{
+		{"news", "original", "summary"},
+		{"rss:example", "Title\nhttps://example.org/article", "Title\nsummary\nhttps://example.org/article"},
+	} {
+		t.Run(tc.source, func(t *testing.T) {
+			ctx := context.Background()
+			s, err := openStore(config{"1", "2", "3", t.TempDir()})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer s.Close()
+			if _, err := s.Exec(notificationSchema); err != nil {
+				t.Fatal(err)
+			}
+			if err := s.enqueue(ctx, tc.source, "a", tc.input); err != nil {
+				t.Fatal(err)
+			}
+			// A pending item created by an older producer must wait too.
+			if _, err := s.Exec("UPDATE outbox SET state='pending'"); err != nil {
+				t.Fatal(err)
+			}
+			if err := s.deliverNext(ctx, nil); !errors.Is(err, sql.ErrNoRows) {
+				t.Fatal(err)
+			}
+			dir := t.TempDir()
+			if err := os.WriteFile(filepath.Join(dir, "codex"), []byte("#!/bin/sh\ncase \"$6\" in *サブエージェント*model=gpt-6.2-sol*reasoning_effort=xhigh*fork_turns=none*"+discordTone+"*news-summary*) exit 0;; *) exit 1;; esac\n"), 0700); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("PATH", dir)
+			if err := notifyNews(ctx, s, "test"); err != nil {
+				t.Fatal(err)
+			}
+			if err := notifyNews(ctx, s, "test"); !errors.Is(err, sql.ErrNoRows) {
+				t.Fatal(err)
+			}
+			var token string
+			if err := s.QueryRow("SELECT nonce FROM outbox").Scan(&token); err != nil {
+				t.Fatal(err)
+			}
+			if tc.source == "rss:example" && s.finishNews(ctx, token, tc.input) == nil {
+				t.Fatal("accepted unsummarized RSS input")
+			}
+			if err := s.finishNews(ctx, token, "summary"); err != nil {
+				t.Fatal(err)
+			}
+			if err := s.finishNews(ctx, token, "overwrite"); err == nil {
+				t.Fatal("replaced summary")
+			}
+			d, err := discordgo.New("Bot test")
+			if err != nil {
+				t.Fatal(err)
+			}
+			d.Client.Transport = transportFunc(func(r *http.Request) (*http.Response, error) {
+				var msg discordgo.MessageSend
+				if err := json.NewDecoder(r.Body).Decode(&msg); err != nil || msg.Content != tc.want {
+					t.Fatal(msg.Content, err)
+				}
+				return &http.Response{StatusCode: 200, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(`{"id":"42"}`))}, nil
+			})
+			if err := s.deliverNext(ctx, d); err != nil {
+				t.Fatal(err)
+			}
+			if err := s.deliverNext(ctx, d); !errors.Is(err, sql.ErrNoRows) {
+				t.Fatal(err)
+			}
+		})
 	}
 }
 

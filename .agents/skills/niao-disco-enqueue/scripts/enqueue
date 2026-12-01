@@ -1,0 +1,16 @@
+#!/bin/sh
+set -eu
+
+if [ "$#" -ne 1 ] || [ -z "$1" ]; then
+  echo 'usage: enqueue REPORT_KEY < report.txt' >&2
+  exit 2
+fi
+
+script=$(realpath "$0")
+root=${NIAO_DISCO_ROOT:-"$(dirname "$script")/../../../.."}
+cd "$root"
+if [ ! -x ./niao-disco ]; then
+  echo 'Set NIAO_DISCO_ROOT to the configured niao-disco checkout containing the built binary.' >&2
+  exit 1
+fi
+exec ./niao-disco enqueue --source progress --key "$1"

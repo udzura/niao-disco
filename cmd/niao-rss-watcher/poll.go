@@ -132,14 +132,20 @@ func pollFeed(ctx context.Context, db *sql.DB, client *http.Client, f feed, enqu
 			continue
 		}
 		title := strings.Join(strings.Fields(item.Title), " ")
+		// Preserve the fetch URL intact when an entry has a very long headline.
+		units := utf16.Encode([]rune(title))
+		titleLimit := max(0, min(300, 1999-len(utf16.Encode([]rune(link)))))
+		if len(units) > titleLimit {
+			title = ""
+			if titleLimit > 0 {
+				title = string(utf16.Decode(units[:titleLimit-1])) + "…"
+			}
+		}
 		body := strings.TrimSpace(title + "\n" + link)
 		if body == "" {
 			body = key
 		}
-		units := utf16.Encode([]rune(body))
-		if len(units) > 2000 {
-			body = string(utf16.Decode(units[:1999])) + "…"
-		}
+
 		if err := enqueue(key, body); err != nil {
 			return err
 		}

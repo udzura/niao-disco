@@ -74,6 +74,8 @@ printf '%s\n' pong | ./niao-disco send --reply-to MESSAGE_ID
 
 新しい担当チャットも同じ状態ディレクトリでこのコマンドを使えます。参照だけでは ack されません。従来の受信履歴はそのまま利用でき、Bot の返信本文と Discord の返信関係は更新後から記録されます。送信後に履歴保存エラーが出た場合は Discord の元投稿で送達を確認してください。
 
+返信元が履歴にない場合は `./niao-disco lookup MESSAGE_ID` で Discord の現在の投稿を直接読み、返信先を最大8件（起点を含む）までたどれます。指定チャンネルの子スレッドは Discord の「メッセージリンクをコピー」で得た URL を `./niao-disco lookup 'URL'` に渡すと、スレッドの元投稿も確認できます。本文、埋め込み、添付情報、転送スナップショットが対象です。Bot には対象チャンネルの閲覧・メッセージ履歴の読み取り権限と、対象スレッドへのアクセスが必要です。
+
 ## guest の応答
 
 owner は Discord の送信者 ID で照合します。それ以外のユーザーの本文は owner の受信箱に入りません。guest の `ping` と挨拶は Go が直接返信します。その他の通常投稿は記録のみで、Bot 宛てのメンションにだけ雑談として応答します。
@@ -94,6 +96,14 @@ TOML の `sqlite.warn_mib`（または `NIAO_DB_WARN_MIB`）に正の整数を�
 
 ## 外部プロセスからの投稿
 
+Codex からの進捗報告は `$niao-disco-enqueue` で依頼できます。他のリポジトリでも使うには、この checkout のルートで次を一度実行します。
+
+```sh
+mkdir -p "${CODEX_HOME:-$HOME/.codex}/skills"
+ln -s "$PWD/.agents/skills/niao-disco-enqueue" "${CODEX_HOME:-$HOME/.codex}/skills/niao-disco-enqueue"
+```
+
+
 設定した Discord チャンネルに投稿する本文を標準入力で渡します。
 
 ```sh
@@ -107,7 +117,7 @@ printf '%s\n' '新しい記事が公開されました https://example.org/posts
 
 レート制限時は指定の待ち時間後に再試行します。504 では保存済みの nonce で一度だけ再確認します。送達が不明な場合や送信中に listener が終了した場合は `uncertain`、権限不足などで拒否された場合は `failed` として保持します。これらの行は Discord 側と照合してから扱ってください。
 
-`enqueue --source news` は Codex の要約を待ってから配信します。通知プロセスが担当チャットに依頼し、チャットが `gpt-6.2-sol`（推論強度 `xhigh`）のサブエージェントに記事の要約を依頼します。担当チャットが投稿文を `news-summary --id ID` に登録すると、送信ワーカーがその文を最初の Discord 投稿として送ります。要約が完了するまで原文はキューに保持されます。この経路の対象は source 名が完全に `news` の項目です。
+`enqueue --source news` は Codex の要約を待ってから配信します。通知プロセスが担当チャットに依頼し、チャットが `gpt-6.2-sol`（推論強度 `xhigh`）のサブエージェントに記事の要約を依頼します。担当チャットが投稿文を `news-summary --id ID` に登録すると、送信ワーカーがその文を最初の Discord 投稿として送ります。要約が完了するまで原文はキューに保持されます。RSS watcher の `rss:購読名` も要約を待ちます。サブエージェントがリンク先を再取得し、記事本文に基づく日本語の概要を2〜3文で作成します。RSS の場合、担当チャットは概要だけを登録し、送信側がタイトル・概要・元URLをまとめます。本文が読めない場合は投稿を保留します。
 
 ## RSS / Atom の購読（niao-rss-watcher）
 

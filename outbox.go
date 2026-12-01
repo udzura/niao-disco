@@ -34,7 +34,7 @@ func (s *store) enqueue(ctx context.Context, source, key, body string) error {
 		return err
 	}
 	state := "pending"
-	if source == "news" {
+	if source == "news" || strings.HasPrefix(source, "rss:") {
 		state = "summarizing"
 	}
 	_, err := s.ExecContext(ctx, `INSERT INTO outbox(guild,channel,source,item_key,body,nonce,state)
@@ -82,7 +82,7 @@ func (s *store) deliverNext(ctx context.Context, d *discordgo.Session) error {
 	var body, nonce, source string
 	err := s.QueryRowContext(ctx, `UPDATE outbox SET state='sending' WHERE id=(
 		SELECT id FROM outbox WHERE guild=? AND channel=? AND state='pending' AND retry_at<=?
-		AND (source<>'news' OR EXISTS(SELECT 1 FROM news_summaries WHERE item=outbox.id))
+		AND (NOT `+summarySource+` OR EXISTS(SELECT 1 FROM news_summaries WHERE item=outbox.id))
 		ORDER BY id LIMIT 1) RETURNING id,coalesce((SELECT news_summaries.body FROM news_summaries WHERE item=outbox.id),body),nonce,source`, s.cfg.guild, s.cfg.channel, time.Now().UnixMilli()).Scan(&id, &body, &nonce, &source)
 	if err != nil {
 		return err
