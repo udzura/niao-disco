@@ -11,7 +11,7 @@ import (
 )
 
 func TestTrustedMentionWindow(t *testing.T) {
-	c := config{guild: "1", channel: "2", owner: "3", dir: t.TempDir(), trusted: []string{"4", "5"}}
+	c := config{guild: "1", channel: "2", owner: "3", dir: t.TempDir(), trusted: []string{"4", "5"}, channels: []string{"2", "8"}}
 	s, err := openStore(c)
 	if err != nil {
 		t.Fatal(err)
@@ -38,6 +38,7 @@ func TestTrustedMentionWindow(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer s.Close()
+	e.Channel = "8"
 	record(110, start.Add(5*time.Hour-time.Millisecond), false)
 	if _, err := s.sessionMessage("110", "session"); !errors.Is(err, sql.ErrNoRows) {
 		t.Fatal("blocked mention visible", err)

@@ -18,6 +18,7 @@ import (
 type fileSettings struct {
 	Discord struct {
 		Guild         string            `toml:"guild_id"`
+		Channels      []string          `toml:"channel_ids"`
 		Channel       string            `toml:"channel_id"`
 		Owner         string            `toml:"owner_id"`
 		TrustedIDs    []string          `toml:"trusted_user_ids"`
@@ -57,6 +58,13 @@ func loadSettings(path string) error {
 		// Existing installations may have only a .env file.
 	default:
 		return fmt.Errorf("load %s: %w", path, err)
+	}
+	channels, err := json.Marshal(settings.Discord.Channels)
+	if err != nil {
+		return err
+	}
+	if err := os.Setenv("NIAO_CHANNEL_IDS", string(channels)); err != nil {
+		return err
 	}
 	ids := settings.Discord.TrustedIDs
 	for id := range settings.Discord.LegacyTrusted {

@@ -1,5 +1,7 @@
 # Copy to niao.toml for local settings. Keep DISCORD_BOT_TOKEN in .env.
 [discord]
+# Monitored channels. Empty uses the existing notification channel.
+channel_ids = []
 trusted_user_ids = []
 # guild_id = "..."
 # channel_id = "..."

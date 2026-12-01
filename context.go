@@ -8,7 +8,7 @@ import (
 
 func (s *store) sessionMessage(id, scope string) (event, error) {
 	filter, author := s.inbox(scope)
-	return decode(s.QueryRow("SELECT payload FROM events WHERE id=? AND guild=? AND channel=? AND "+filter, id, s.cfg.guild, s.cfg.channel, author))
+	return decode(s.QueryRow("SELECT payload FROM events WHERE id=? AND guild=? AND channel IN (SELECT value FROM json_each(?)) AND "+filter, id, s.cfg.guild, s.cfg.channelJSON(), author))
 }
 
 func (s *store) recordReply(id, parent, content string) error {
@@ -64,7 +64,7 @@ func (s *store) conversation(id, scope string) ([]conversationMessage, error) {
 		SELECT * FROM history WHERE id=? OR id IN (SELECT parent FROM history WHERE id=? AND role='bot')
 	)
 	SELECT id,role,parent,content FROM selected ORDER BY length(id),id`,
-		s.cfg.guild, s.cfg.channel, author, id, id, recentMessages, target.ReplyTo, target.ReplyTo)
+		s.cfg.guild, target.Channel, author, id, id, recentMessages, target.ReplyTo, target.ReplyTo)
 	if err != nil {
 		return nil, err
 	}

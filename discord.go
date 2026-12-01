@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 	"unicode/utf16"
@@ -29,7 +30,7 @@ func discordSession() (*discordgo.Session, error) {
 }
 
 func classify(c config, bot string, roles []string, m *discordgo.Message) (event, bool) {
-	if m == nil || m.GuildID != c.guild || m.ChannelID != c.channel || m.Author == nil || m.Author.Bot || m.Author.ID == bot || m.WebhookID != "" ||
+	if m == nil || m.GuildID != c.guild || !c.watches(m.ChannelID) || m.Author == nil || m.Author.Bot || m.Author.ID == bot || m.WebhookID != "" ||
 		(m.Type != discordgo.MessageTypeDefault && m.Type != discordgo.MessageTypeReply) {
 		return event{}, false
 	}
@@ -187,51 +188,78 @@ func listen(ctx context.Context, s *store, d *discordgo.Session, ready chan<- st
 		}
 	}()
 	defer func() { stopFeedback(); <-feedbackDone }()
+	type recoveryState struct {
+		after    string
+		caughtUp atomic.Bool
+	}
+	recovery := make(map[string]*recoveryState)
+	for _, channel := range s.cfg.watched() {
+		after, err := s.recoveryCursor(channel, time.Now())
+		if err != nil {
+			return err
+		}
+		recovery[channel] = &recoveryState{after: after}
+	}
+	type identity struct {
+		bot   string
+		roles []string
+		known bool
+	}
+	var first identity
+	var guildOnce sync.Once
+	guildReady := make(chan struct{})
 	var bot string
 	var roles []string
 	d.AddHandler(func(_ *discordgo.Session, r *discordgo.Ready) {
 		bot = r.User.ID
 		roles = nil
-		log.Printf("listening in channel %s as %s", s.cfg.channel, bot)
+		log.Printf("listening in channels %v as %s", s.cfg.watched(), bot)
 	})
 	d.AddHandler(func(_ *discordgo.Session, g *discordgo.GuildCreate) {
 		if g.ID != s.cfg.guild {
 			return
 		}
 		roles = nil
+		known := false
 		for _, member := range g.Members {
 			if member.User != nil && member.User.ID == bot {
+				known = true
 				roles = member.Roles
 				log.Printf("loaded %d bot roles", len(roles))
 				break
 			}
 		}
+		guildOnce.Do(func() { first = identity{bot, slices.Clone(roles), known}; close(guildReady) })
 	})
 	d.AddHandler(func(_ *discordgo.Session, m *discordgo.GuildMemberUpdate) {
 		if m.GuildID == s.cfg.guild && m.User != nil && m.User.ID == bot {
 			roles = m.Roles
 		}
 	})
-	d.AddHandler(func(_ *discordgo.Session, m *discordgo.MessageCreate) {
-		e, ok := classify(s.cfg, bot, roles, m.Message)
-		if !ok {
-			return
-		}
+	receive := func(e event) error {
 		fresh, err := s.record(e)
-		if err != nil {
-			fail(err)
-			return
+		if err != nil || !fresh {
+			return err
 		}
-		if fresh {
-			if e.Mentioned {
-				select {
-				case mentions <- e:
-				case <-feedbackCtx.Done():
-					return
-				}
+		if e.Mentioned {
+			select {
+			case mentions <- e:
+			case <-feedbackCtx.Done():
+				return feedbackCtx.Err()
 			}
-			if err := json.NewEncoder(os.Stdout).Encode(e); err != nil {
+		}
+		return json.NewEncoder(os.Stdout).Encode(e)
+	}
+	d.AddHandler(func(_ *discordgo.Session, m *discordgo.MessageCreate) {
+		if e, ok := classify(s.cfg, bot, roles, m.Message); ok {
+			if err := receive(e); err != nil {
 				fail(err)
+				return
+			}
+			if recovery[e.Channel].caughtUp.Load() {
+				if err := s.advanceCursor(e.Channel, e.ID); err != nil {
+					fail(err)
+				}
 			}
 		}
 	})
@@ -244,6 +272,58 @@ func listen(ctx context.Context, s *store, d *discordgo.Session, ready chan<- st
 	}
 	workerCtx, cancel := context.WithCancel(ctx)
 	var workers sync.WaitGroup
+	for channel, state := range recovery {
+		workers.Go(func() {
+			select {
+			case <-guildReady:
+			case <-workerCtx.Done():
+				return
+			}
+			who := first
+			after := state.after
+			for workerCtx.Err() == nil {
+				var recoverErr error
+				if !who.known {
+					member, err := d.GuildMember(s.cfg.guild, who.bot, discordgo.WithContext(workerCtx))
+					if err == nil {
+						who.roles, who.known = member.Roles, true
+					}
+					recoverErr = err
+				}
+				if recoverErr == nil {
+					info, err := d.Channel(channel, discordgo.WithContext(workerCtx))
+					if err != nil {
+						recoverErr = err
+					} else if info.GuildID != s.cfg.guild {
+						fail(errors.New("history channel outside configured guild"))
+						return
+					}
+				}
+				if recoverErr == nil {
+					recoverErr = s.recoverMentions(channel, after, who.bot, who.roles, func(cursor string) ([]*discordgo.Message, error) {
+						return d.ChannelMessages(channel, 100, "", cursor, "", discordgo.WithContext(workerCtx))
+					}, receive)
+				}
+				if recoverErr == nil {
+					state.caughtUp.Store(true)
+					log.Printf("mention recovery complete for channel %s", channel)
+					return
+				}
+				if workerCtx.Err() != nil {
+					return
+				}
+				log.Printf("mention recovery for channel %s: %v; retrying in one minute", channel, recoverErr)
+				select {
+				case <-workerCtx.Done():
+					return
+				case <-time.After(time.Minute):
+				}
+				if cursor, err := s.recoveryCursor(channel, time.Now()); err == nil {
+					after = cursor
+				}
+			}
+		})
+	}
 	for _, loop := range []func(context.Context, *store, *discordgo.Session) error{guestLoop, outboxLoop} {
 		workers.Go(func() {
 			if err := loop(workerCtx, s, d); err != nil && workerCtx.Err() == nil {
@@ -251,7 +331,7 @@ func listen(ctx context.Context, s *store, d *discordgo.Session, ready chan<- st
 			}
 		})
 	}
-	defer func() { cancel(); workers.Wait() }()
+	defer func() { cancel(); stopFeedback(); workers.Wait() }()
 	select {
 	case <-ctx.Done():
 		return nil

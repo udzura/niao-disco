@@ -88,9 +88,9 @@ func notifyOwner(ctx context.Context, s *store, thread string, ready chan<- stru
 func notifyPending(ctx context.Context, s *store, thread string) error {
 	var id string
 	filter, author := s.inbox("session")
-	err := s.QueryRowContext(ctx, `SELECT id FROM events WHERE guild=? AND channel=? AND `+filter+` AND pending=1
+	err := s.QueryRowContext(ctx, `SELECT id FROM events WHERE guild=? AND channel IN (SELECT value FROM json_each(?)) AND `+filter+` AND pending=1
 		AND NOT EXISTS (SELECT 1 FROM notifications WHERE thread=? AND message_id=events.id)
-		ORDER BY seq LIMIT 1`, s.cfg.guild, s.cfg.channel, author, thread).Scan(&id)
+		ORDER BY seq LIMIT 1`, s.cfg.guild, s.cfg.channelJSON(), author, thread).Scan(&id)
 	if err != nil {
 		return err
 	}

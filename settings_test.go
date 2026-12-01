@@ -11,7 +11,7 @@ import (
 func settingsDirectory(t *testing.T) {
 	t.Helper()
 	t.Chdir(t.TempDir())
-	for _, key := range []string{"NIAO_CONFIG", "DISCORD_GUILD_ID", "DISCORD_CHANNEL_ID", "DISCORD_OWNER_ID", "DISCORD_BOT_TOKEN", "NIAO_STATE_DIR", "NIAO_GUEST_MODEL", "NIAO_DB_WARN_MIB"} {
+	for _, key := range []string{"NIAO_CHANNEL_IDS", "NIAO_CONFIG", "DISCORD_GUILD_ID", "DISCORD_CHANNEL_ID", "DISCORD_OWNER_ID", "DISCORD_BOT_TOKEN", "NIAO_STATE_DIR", "NIAO_GUEST_MODEL", "NIAO_DB_WARN_MIB"} {
 		t.Setenv(key, "")
 		if err := os.Unsetenv(key); err != nil {
 			t.Fatal(err)
@@ -25,14 +25,14 @@ func TestFileSettingsPrecedence(t *testing.T) {
 	if err := os.WriteFile(".env", []byte("DISCORD_GUILD_ID=1\nDISCORD_CHANNEL_ID=2\nDISCORD_OWNER_ID=3\nDISCORD_BOT_TOKEN=fixture"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile("niao.toml", []byte("[discord]\nguild_id='4'\nchannel_id='5'\n[local]\nstate_dir='state'\n[guest]\nmodel='tiny'\n[sqlite]\nwarn_mib=2"), 0600); err != nil {
+	if err := os.WriteFile("niao.toml", []byte("[discord]\nguild_id='4'\nchannel_id='5'\nchannel_ids=['2','6','2']\n[local]\nstate_dir='state'\n[guest]\nmodel='tiny'\n[sqlite]\nwarn_mib=2"), 0600); err != nil {
 		t.Fatal(err)
 	}
 	if err := loadSettings(""); err != nil {
 		t.Fatal(err)
 	}
 	c, err := readConfig()
-	if err != nil || c.guild != "4" || c.channel != "9" || c.owner != "3" || c.dir != "state" {
+	if err != nil || c.guild != "4" || c.channel != "9" || !c.watches("2") || !c.watches("6") || c.watches("9") || len(c.watched()) != 2 || c.owner != "3" || c.dir != "state" {
 		t.Fatalf("config: %+v %v", c, err)
 	}
 	if n, err := warningThreshold(); n != 2*mib || err != nil {

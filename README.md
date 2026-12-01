@@ -7,7 +7,7 @@ Discord のテキストチャンネルを、手元の Codex セッションか�
 1. [Developer Portal](https://discord.com/developers/applications) で作成済みのアプリを開き、**Bot → Privileged Gateway Intents → Message Content Intent** を有効にして保存します。通常のチャンネル投稿の本文を読むために使います。Members / Presence Intent は不要です。
 2. **Installation → Guild Install** で scope に **bot** を選び、**View Channels / Send Messages / Read Message History** を付けます。Read Message History は元投稿への返信に必要です。インストールリンクからテスト用サーバーに追加し、対象チャンネルの権限上書きでもこの3つが有効か確認してください。新しい 👀 を付けるには **Add Reactions（リアクションの追加）** も有効にします。
 3. **Bot** 画面で取得した **Bot Token** を下記のローカル設定に入れます。Application ID、Public Key、Client Secret は使いません。
-4. Discord クライアントの **ユーザー設定 → 詳細設定 → 開発者モード** を有効にし、サーバー・対象テキストチャンネル・自分のユーザーのメニューからそれぞれ ID をコピーします。初版の対象は通常のテキストチャンネル1つです。
+4. Discord クライアントの **ユーザー設定 → 詳細設定 → 開発者モード** を有効にし、サーバー・対象テキストチャンネル・自分のユーザーのメニューからそれぞれ ID をコピーします。同じサーバーの複数のテキストチャンネルを監視できます。
 
 [Discord Gateway Intents](https://docs.discord.com/developers/events/gateway#gateway-intents) · [Discord Create Message](https://docs.discord.com/developers/resources/message#create-message)
 
@@ -21,6 +21,8 @@ go build -o niao-disco .
 ```
 
 ローカルのエディタで `.env` に Bot Token を、`niao.toml` の `[discord]` にサーバー ID、チャンネル ID、owner のユーザー ID を文字列で記入してください。
+
+`[discord]` の `channel_ids = ["チャンネルID1", "チャンネルID2"]` で監視先を指定します。省略時・空配列時は従来の `channel_id`（または `DISCORD_CHANNEL_ID`）を監視します。配列を指定した場合、従来のチャンネルも監視するにはその ID を含めます。RSS・GitHub・進捗報告の投稿先は引き続き `channel_id` です。変更は `./niao-disco local restart` で反映します。返信と会話履歴は元のチャンネルに限定し、trusted の上限は全監視チャンネルで合算します。
 
 ## ローカル設定
 
@@ -66,7 +68,7 @@ printf '%s\n' pong | ./niao-disco send --reply-to MESSAGE_ID
 ./niao-disco ack MESSAGE_ID
 ```
 
-`next` は未処理がなければ出力なしで正常終了します。ack までは同じ依頼を返すため、承認待ちの通知だけでは ack しません。受信重複は message ID で除去します。作業や返信の成功後、ack 前に止まった場合は、再実行する前に Discord の返信と作業結果を確認してください。listener 自体の停止中の投稿は履歴から取り込みません。
+`next` は未処理がなければ出力なしで正常終了します。ack までは同じ依頼を返すため、承認待ちの通知だけでは ack しません。受信重複は message ID で除去します。作業や返信の成功後、ack 前に止まった場合は、再実行する前に Discord の返信と作業結果を確認してください。listener の再起動時は、各監視チャンネルの直近48時間の履歴から Bot 本人・Bot のロール宛ての未受信メンションを自動で拾い、通常の権限判定と返信処理に渡します。メンションなしの ping や挨拶は遡りません。既存 DB では最後の受信投稿、新規 DB では初回起動時刻が起点です。
 
 ## 担当チャットに会話を引き継ぐ
 

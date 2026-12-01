@@ -1,0 +1,86 @@
+package main
+
+import (
+	"errors"
+	"slices"
+	"strconv"
+	"testing"
+	"time"
+
+	"github.com/bwmarrin/discordgo"
+)
+
+func TestRecoverMissedMentions(t *testing.T) {
+	s, err := openStore(config{guild: "1", channel: "2", owner: "3", dir: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	base := (time.Now().Add(-time.Hour).UnixMilli() - 1420070400000) << 22
+	id := func(n int) string { return strconv.FormatInt(base+int64(n), 10) }
+	if _, err := s.record(event{ID: id(99), Guild: "1", Channel: "2"}); err != nil {
+		t.Fatal(err)
+	}
+	cursor, err := s.recoveryCursor("2", time.Now())
+	if err != nil || cursor != id(99) {
+		t.Fatalf("initial cursor %s: %v", cursor, err)
+	}
+	var accepted []string
+	receive := func(e event) error {
+		fresh, err := s.record(e)
+		if fresh {
+			accepted = append(accepted, e.ID)
+		}
+		return err
+	}
+	failPage := errors.New("interrupted")
+	fetch := func(after string) ([]*discordgo.Message, error) {
+		if after == id(199) {
+			return nil, failPage
+		}
+		if after != id(99) {
+			t.Fatalf("unexpected cursor %s", after)
+		}
+		var page []*discordgo.Message
+		for i := 199; i >= 100; i-- {
+			m := &discordgo.Message{ID: id(i), ChannelID: "2", Author: &discordgo.User{ID: "3"}, Content: "ping"}
+			if i == 120 {
+				m.Mentions = []*discordgo.User{{ID: "9"}}
+			}
+			if i == 190 {
+				m.MentionRoles = []string{"8"}
+			}
+			page = append(page, m)
+		}
+		return page, nil
+	}
+	for range 2 {
+		if err := s.recoverMentions("2", cursor, "9", []string{"8"}, fetch, receive); !errors.Is(err, failPage) {
+			t.Fatal(err)
+		}
+	}
+	if !slices.Equal(accepted, []string{id(120), id(190)}) {
+		t.Fatal(accepted)
+	}
+	if cursor, err = s.recoveryCursor("2", time.Now()); err != nil || cursor != id(199) {
+		t.Fatalf("resume cursor %s: %v", cursor, err)
+	}
+}
+
+func TestCatchupStart(t *testing.T) {
+	now := time.Now().Truncate(time.Millisecond)
+	first, err := strconv.ParseInt(discordTimeID(now.Add(-48*time.Hour)), 10, 64)
+	if err != nil {
+		t.Fatal(err)
+	}
+	floor := strconv.FormatInt(first-1, 10)
+	for _, tc := range []struct{ after, want string }{
+		{discordTimeID(now.Add(-72 * time.Hour)), floor},
+		{floor, floor},
+		{discordTimeID(now.Add(-time.Hour)), discordTimeID(now.Add(-time.Hour))},
+	} {
+		if got := catchupStart(tc.after, now); got != tc.want {
+			t.Fatalf("got %s want %s", got, tc.want)
+		}
+	}
+}

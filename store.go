@@ -18,7 +18,21 @@ import (
 
 type config struct {
 	guild, channel, owner, dir string
-	trusted                    []string
+	channels, trusted          []string
+}
+
+func (c config) watched() []string {
+	if len(c.channels) == 0 {
+		return []string{c.channel}
+	}
+	return c.channels
+}
+
+func (c config) watches(channel string) bool { return slices.Contains(c.watched(), channel) }
+
+func (c config) channelJSON() string {
+	b, _ := json.Marshal(c.watched())
+	return string(b)
 }
 
 func readConfig() (config, error) {
@@ -35,6 +49,20 @@ func readConfig() (config, error) {
 			return c, fmt.Errorf("set %s to a Discord numeric ID", item.name)
 		}
 		*item.dest = v
+	}
+	if raw := os.Getenv("NIAO_CHANNEL_IDS"); raw != "" {
+		var ids []string
+		if err := json.Unmarshal([]byte(raw), &ids); err != nil {
+			return c, err
+		}
+		for _, id := range ids {
+			if !snowflake(id) {
+				return c, errors.New("channel_ids must contain Discord channel IDs")
+			}
+			if !slices.Contains(c.channels, id) {
+				c.channels = append(c.channels, id)
+			}
+		}
 	}
 	if raw := os.Getenv("NIAO_TRUSTED_IDS"); raw != "" {
 		if err := json.Unmarshal([]byte(raw), &c.trusted); err != nil {
@@ -95,7 +123,7 @@ func openStore(c config) (*store, error) {
 		CREATE INDEX IF NOT EXISTS inbox ON events(guild,channel,role,pending,seq);
 		CREATE TABLE IF NOT EXISTS replies (
 			id TEXT PRIMARY KEY NOT NULL, parent TEXT NOT NULL REFERENCES events(id), content TEXT NOT NULL);
-		CREATE INDEX IF NOT EXISTS replies_parent ON replies(parent);` + outboxSchema + mentionSchema)
+		CREATE INDEX IF NOT EXISTS replies_parent ON replies(parent);` + outboxSchema + mentionSchema + recoverySchema)
 	if err != nil {
 		db.Close()
 		return nil, err
@@ -135,13 +163,14 @@ func (s *store) recordAt(e event, now time.Time) (bool, error) {
 	}
 	accepted := true
 	if e.Role == "trusted" && e.Mentioned {
+		// Use the original notification channel as the shared quota key, preserving active windows on upgrade.
 		var attempts int
 		err = tx.QueryRow(`INSERT INTO trusted_mentions(guild,channel,author,start_ms,attempts) VALUES(?,?,?,?,1)
 			ON CONFLICT(guild,channel,author) DO UPDATE SET
 			  attempts=CASE WHEN start_ms<=?5 THEN 1 ELSE attempts+1 END,
 			  notified_thread=CASE WHEN start_ms<=?5 THEN '' ELSE notified_thread END,
 			  start_ms=CASE WHEN start_ms<=?5 THEN excluded.start_ms ELSE start_ms END
-			RETURNING attempts`, e.Guild, e.Channel, e.Author, now.UnixMilli(), now.Add(-mentionWindow).UnixMilli()).Scan(&attempts)
+			RETURNING attempts`, e.Guild, s.cfg.channel, e.Author, now.UnixMilli(), now.Add(-mentionWindow).UnixMilli()).Scan(&attempts)
 		if err != nil {
 			return false, err
 		}
@@ -195,8 +224,8 @@ func (s *store) inbox(scope string) (string, string) {
 
 func (s *store) next(scope string) (event, error) {
 	filter, author := s.inbox(scope)
-	return decode(s.QueryRow(`SELECT payload FROM events WHERE `+filter+` AND guild=?2 AND channel=?3 AND pending=1 ORDER BY seq LIMIT 1`,
-		author, s.cfg.guild, s.cfg.channel))
+	return decode(s.QueryRow(`SELECT payload FROM events WHERE `+filter+` AND guild=?2 AND channel IN (SELECT value FROM json_each(?3)) AND pending=1 ORDER BY seq LIMIT 1`,
+		author, s.cfg.guild, s.cfg.channelJSON()))
 }
 
 // A chat turn can only reply to or acknowledge the request currently at the
@@ -218,7 +247,7 @@ func (s *store) ackCurrent(id string) error {
 
 func (s *store) ack(id, scope string) error {
 	filter, author := s.inbox(scope)
-	res, err := s.Exec(`UPDATE events SET pending=0 WHERE `+filter+` AND guild=?2 AND channel=?3 AND id=?4`, author, s.cfg.guild, s.cfg.channel, id)
+	res, err := s.Exec(`UPDATE events SET pending=0 WHERE `+filter+` AND guild=?2 AND channel IN (SELECT value FROM json_each(?3)) AND id=?4`, author, s.cfg.guild, s.cfg.channelJSON(), id)
 	if err != nil {
 		return err
 	}

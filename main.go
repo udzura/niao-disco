@@ -85,7 +85,21 @@ func run(ctx context.Context, args []string) error {
 		if err != nil {
 			return err
 		}
-		result, err := lookup(ctx, d, c, flags.Arg(0))
+		raw := flags.Arg(0)
+		if snowflake(raw) {
+			var channel string
+			err := s.QueryRow(`SELECT channel FROM events WHERE guild=? AND id=?
+				UNION ALL SELECT e.channel FROM replies r JOIN events e ON e.id=r.parent WHERE e.guild=? AND r.id=? LIMIT 1`, c.guild, raw, c.guild, raw).Scan(&channel)
+			if err == nil {
+				if !c.watches(channel) {
+					return errors.New("message outside monitored channels")
+				}
+				raw = fmt.Sprintf("https://discord.com/channels/%s/%s/%s", c.guild, channel, raw)
+			} else if !errors.Is(err, sql.ErrNoRows) {
+				return err
+			}
+		}
+		result, err := lookup(ctx, d, c, raw)
 		if err != nil {
 			return err
 		}
