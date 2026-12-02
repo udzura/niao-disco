@@ -21,8 +21,12 @@ func TestTrustedMentionWindow(t *testing.T) {
 	record := func(id int, when time.Time, want bool) {
 		t.Helper()
 		e.ID = strconv.Itoa(id)
-		if ok, err := s.recordAt(e, when); err != nil || ok != want {
-			t.Fatalf("%s accepted=%t want=%t: %v", e.ID, ok, want, err)
+		result, err := s.recordAt(e, when)
+		if err != nil || result.accepted != want {
+			t.Fatalf("%s accepted=%t want=%t: %v", e.ID, result.accepted, want, err)
+		}
+		if !result.limitUntil.IsZero() {
+			t.Fatalf("unexpected limit feedback for %s", e.ID)
 		}
 	}
 	record(100, start, true)
@@ -39,6 +43,11 @@ func TestTrustedMentionWindow(t *testing.T) {
 	}
 	defer s.Close()
 	e.Channel = "8"
+	e.ID = "110"
+	result, err := s.recordAt(e, start.Add(5*time.Hour-time.Millisecond))
+	if err != nil || result.accepted || !result.limitUntil.Equal(start.Add(mentionWindow)) {
+		t.Fatal(result, err)
+	}
 	record(110, start.Add(5*time.Hour-time.Millisecond), false)
 	if _, err := s.sessionMessage("110", "session"); !errors.Is(err, sql.ErrNoRows) {
 		t.Fatal("blocked mention visible", err)

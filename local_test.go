@@ -43,7 +43,7 @@ func TestLocalMode(t *testing.T) {
 			t.Fatalf("unexpected classification: %+v", e)
 		}
 		for _, want := range []bool{true, false} {
-			if got, err := s.record(e); err != nil || got != want {
+			if got, err := s.record(e); err != nil || got.accepted != want {
 				t.Fatalf("record: got %v, %v", got, err)
 			}
 		}

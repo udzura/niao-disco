@@ -28,7 +28,7 @@ func TestRecoverMissedMentions(t *testing.T) {
 	var accepted []string
 	receive := func(e event) error {
 		fresh, err := s.record(e)
-		if fresh {
+		if fresh.accepted {
 			accepted = append(accepted, e.ID)
 		}
 		return err

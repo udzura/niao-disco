@@ -131,7 +131,12 @@ func openStore(c config) (*store, error) {
 	return &store{db, c}, nil
 }
 
-func (s *store) record(e event) (bool, error) {
+type recordResult struct {
+	accepted   bool
+	limitUntil time.Time // Set only for the first rejected mention in a window.
+}
+
+func (s *store) record(e event) (recordResult, error) {
 	return s.recordAt(e, time.Now())
 }
 
@@ -142,47 +147,51 @@ const mentionSchema = `CREATE TABLE IF NOT EXISTS trusted_mentions (
 	start_ms INTEGER NOT NULL, attempts INTEGER NOT NULL, notified_thread TEXT NOT NULL DEFAULT '',
 	PRIMARY KEY(guild,channel,author));`
 
-func (s *store) recordAt(e event, now time.Time) (bool, error) {
+func (s *store) recordAt(e event, now time.Time) (recordResult, error) {
 	data, err := json.Marshal(e)
 	if err != nil {
-		return false, err
+		return recordResult{}, err
 	}
 	tx, err := s.Begin()
 	if err != nil {
-		return false, err
+		return recordResult{}, err
 	}
 	defer tx.Rollback()
 	res, err := tx.Exec(`INSERT INTO events(id,guild,channel,author,role,pending,payload)
 		VALUES(?,?,?,?,?,?,?) ON CONFLICT(id) DO NOTHING`, e.ID, e.Guild, e.Channel, e.Author, e.Role, e.Trigger != "", string(data))
 	if err != nil {
-		return false, err
+		return recordResult{}, err
 	}
 	n, err := res.RowsAffected()
 	if err != nil || n == 0 {
-		return false, err
+		return recordResult{}, err
 	}
-	accepted := true
+	result := recordResult{accepted: true}
 	if e.Role == "trusted" && e.Mentioned {
 		// Use the original notification channel as the shared quota key, preserving active windows on upgrade.
 		var attempts int
+		var startMS int64
 		err = tx.QueryRow(`INSERT INTO trusted_mentions(guild,channel,author,start_ms,attempts) VALUES(?,?,?,?,1)
 			ON CONFLICT(guild,channel,author) DO UPDATE SET
 			  attempts=CASE WHEN start_ms<=?5 THEN 1 ELSE attempts+1 END,
 			  notified_thread=CASE WHEN start_ms<=?5 THEN '' ELSE notified_thread END,
 			  start_ms=CASE WHEN start_ms<=?5 THEN excluded.start_ms ELSE start_ms END
-			RETURNING attempts`, e.Guild, s.cfg.channel, e.Author, now.UnixMilli(), now.Add(-mentionWindow).UnixMilli()).Scan(&attempts)
+			RETURNING attempts,start_ms`, e.Guild, s.cfg.channel, e.Author, now.UnixMilli(), now.Add(-mentionWindow).UnixMilli()).Scan(&attempts, &startMS)
 		if err != nil {
-			return false, err
+			return recordResult{}, err
 		}
 		if attempts > mentionLimit {
-			accepted = false
+			result.accepted = false
+			if attempts == mentionLimit+1 {
+				result.limitUntil = time.UnixMilli(startMS).Add(mentionWindow)
+			}
 			_, err = tx.Exec(`UPDATE events SET pending=0,payload=json_set(payload,'$.rate_limited',1,'$.content','') WHERE id=?`, e.ID)
 			if err != nil {
-				return false, err
+				return recordResult{}, err
 			}
 		}
 	}
-	return accepted, tx.Commit()
+	return result, tx.Commit()
 }
 
 func decode(row *sql.Row) (event, error) {
