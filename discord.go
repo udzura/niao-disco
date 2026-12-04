@@ -174,8 +174,8 @@ func listen(ctx context.Context, s *store, d *discordgo.Session, ready chan<- st
 		}
 	}
 	type mentionFeedback struct {
-		event      event
-		limitUntil time.Time
+		event  event
+		result recordResult
 	}
 	mentions := make(chan mentionFeedback, 64)
 	feedbackCtx, stopFeedback := context.WithCancel(ctx)
@@ -187,10 +187,10 @@ func listen(ctx context.Context, s *store, d *discordgo.Session, ready chan<- st
 			case <-feedbackCtx.Done():
 				return
 			case feedback := <-mentions:
-				if feedback.limitUntil.IsZero() {
+				if feedback.result.limitUntil.IsZero() {
 					s.acknowledgeMention(feedbackCtx, d, feedback.event)
 				} else {
-					body := fmt.Sprintf("この5時間のメンション上限（%d回）に達したよ。<t:%d:t> からまた呼んでね！", mentionLimit, (feedback.limitUntil.UnixMilli()+999)/1000)
+					body := fmt.Sprintf("この5時間のメンション上限（%d回）に達したよ。<t:%d:t> からまた呼んでね！", feedback.result.limit, (feedback.result.limitUntil.UnixMilli()+999)/1000)
 					if err := s.reply(feedbackCtx, d, feedback.event, body); err != nil {
 						log.Printf("mention limit reply to %s: %v", feedback.event.ID, err)
 					}
@@ -254,7 +254,7 @@ func listen(ctx context.Context, s *store, d *discordgo.Session, ready chan<- st
 		}
 		if e.Mentioned {
 			select {
-			case mentions <- mentionFeedback{e, result.limitUntil}:
+			case mentions <- mentionFeedback{e, result}:
 			case <-feedbackCtx.Done():
 				return feedbackCtx.Err()
 			}

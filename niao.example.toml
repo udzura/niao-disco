@@ -7,6 +7,10 @@ trusted_user_ids = []
 # channel_id = "..."
 # owner_id = "..."
 
+# Optional overrides for IDs listed in trusted_user_ids (default: 10 per 5 hours).
+# [discord.trusted_mention_limits]
+# "123456789012345678" = 30
+
 [local]
 # Relative paths use the working directory of niao-disco.
 # state_dir = ".niao-disco"

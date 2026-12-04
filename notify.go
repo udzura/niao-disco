@@ -107,8 +107,8 @@ func notifyMentionLimit(ctx context.Context, s *store, thread string) error {
 	var start int64
 	var attempts int
 	err := s.QueryRowContext(ctx, `SELECT author,start_ms,attempts FROM trusted_mentions WHERE guild=? AND channel=?
-		AND attempts>? AND start_ms>? AND notified_thread<>? ORDER BY start_ms LIMIT 1`,
-		s.cfg.guild, s.cfg.channel, mentionLimit, time.Now().Add(-mentionWindow).UnixMilli(), thread).Scan(&author, &start, &attempts)
+		AND attempts>window_limit AND start_ms>? AND notified_thread<>? ORDER BY start_ms LIMIT 1`,
+		s.cfg.guild, s.cfg.channel, time.Now().Add(-mentionWindow).UnixMilli(), thread).Scan(&author, &start, &attempts)
 	if err != nil {
 		return err
 	}

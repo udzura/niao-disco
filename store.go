@@ -19,6 +19,7 @@ import (
 type config struct {
 	guild, channel, owner, dir string
 	channels, trusted          []string
+	mentionLimits              map[string]int
 }
 
 func (c config) watched() []string {
@@ -74,6 +75,16 @@ func readConfig() (config, error) {
 			return c, errors.New("trusted_user_ids must contain non-owner Discord user IDs")
 		}
 	}
+	if raw := os.Getenv("NIAO_TRUSTED_MENTION_LIMITS"); raw != "" {
+		if err := json.Unmarshal([]byte(raw), &c.mentionLimits); err != nil {
+			return c, err
+		}
+		for id, limit := range c.mentionLimits {
+			if !slices.Contains(c.trusted, id) || limit < 1 {
+				return c, errors.New("trusted_mention_limits requires registered trusted user IDs and positive integer limits")
+			}
+		}
+	}
 	c.dir = stateDirectory()
 	return c, nil
 }
@@ -124,6 +135,9 @@ func openStore(c config) (*store, error) {
 		CREATE TABLE IF NOT EXISTS replies (
 			id TEXT PRIMARY KEY NOT NULL, parent TEXT NOT NULL REFERENCES events(id), content TEXT NOT NULL);
 		CREATE INDEX IF NOT EXISTS replies_parent ON replies(parent);` + outboxSchema + mentionSchema + recoverySchema)
+	if err == nil {
+		err = ensureMentionLimitColumn(db)
+	}
 	if err != nil {
 		db.Close()
 		return nil, err
@@ -131,7 +145,25 @@ func openStore(c config) (*store, error) {
 	return &store{db, c}, nil
 }
 
+// Older databases already have windows in progress, all with the original limit of ten.
+func ensureMentionLimitColumn(db *sql.DB) error {
+	const hasColumn = `SELECT count(*) FROM pragma_table_info('trusted_mentions') WHERE name='window_limit'`
+	var count int
+	if err := db.QueryRow(hasColumn).Scan(&count); err != nil || count != 0 {
+		return err
+	}
+	_, err := db.Exec("ALTER TABLE trusted_mentions ADD COLUMN window_limit INTEGER NOT NULL DEFAULT 10")
+	if err != nil {
+		// Another process may have completed the migration since the initial check.
+		if db.QueryRow(hasColumn).Scan(&count) == nil && count == 1 {
+			return nil
+		}
+	}
+	return err
+}
+
 type recordResult struct {
+	limit      int
 	accepted   bool
 	limitUntil time.Time // Set only for the first rejected mention in a window.
 }
@@ -141,10 +173,10 @@ func (s *store) record(e event) (recordResult, error) {
 }
 
 const mentionWindow = 5 * time.Hour
-const mentionLimit = 10
+const defaultMentionLimit = 10
 const mentionSchema = `CREATE TABLE IF NOT EXISTS trusted_mentions (
 	guild TEXT NOT NULL, channel TEXT NOT NULL, author TEXT NOT NULL,
-	start_ms INTEGER NOT NULL, attempts INTEGER NOT NULL, notified_thread TEXT NOT NULL DEFAULT '',
+	start_ms INTEGER NOT NULL, attempts INTEGER NOT NULL, window_limit INTEGER NOT NULL DEFAULT 10, notified_thread TEXT NOT NULL DEFAULT '',
 	PRIMARY KEY(guild,channel,author));`
 
 func (s *store) recordAt(e event, now time.Time) (recordResult, error) {
@@ -169,20 +201,26 @@ func (s *store) recordAt(e event, now time.Time) (recordResult, error) {
 	result := recordResult{accepted: true}
 	if e.Role == "trusted" && e.Mentioned {
 		// Use the original notification channel as the shared quota key, preserving active windows on upgrade.
+		limit, ok := s.cfg.mentionLimits[e.Author]
+		if !ok {
+			limit = defaultMentionLimit
+		}
 		var attempts int
 		var startMS int64
-		err = tx.QueryRow(`INSERT INTO trusted_mentions(guild,channel,author,start_ms,attempts) VALUES(?,?,?,?,1)
+		err = tx.QueryRow(`INSERT INTO trusted_mentions(guild,channel,author,start_ms,attempts,window_limit) VALUES(?1,?2,?3,?4,1,?6)
 			ON CONFLICT(guild,channel,author) DO UPDATE SET
+			  window_limit=CASE WHEN start_ms<=?5 THEN excluded.window_limit ELSE window_limit END,
 			  attempts=CASE WHEN start_ms<=?5 THEN 1 ELSE attempts+1 END,
 			  notified_thread=CASE WHEN start_ms<=?5 THEN '' ELSE notified_thread END,
 			  start_ms=CASE WHEN start_ms<=?5 THEN excluded.start_ms ELSE start_ms END
-			RETURNING attempts,start_ms`, e.Guild, s.cfg.channel, e.Author, now.UnixMilli(), now.Add(-mentionWindow).UnixMilli()).Scan(&attempts, &startMS)
+			RETURNING attempts,start_ms,window_limit`, e.Guild, s.cfg.channel, e.Author, now.UnixMilli(), now.Add(-mentionWindow).UnixMilli(), limit).Scan(&attempts, &startMS, &limit)
 		if err != nil {
 			return recordResult{}, err
 		}
-		if attempts > mentionLimit {
+		if attempts > limit {
 			result.accepted = false
-			if attempts == mentionLimit+1 {
+			if attempts-1 == limit {
+				result.limit = limit
 				result.limitUntil = time.UnixMilli(startMS).Add(mentionWindow)
 			}
 			_, err = tx.Exec(`UPDATE events SET pending=0,payload=json_set(payload,'$.rate_limited',1,'$.content','') WHERE id=?`, e.ID)

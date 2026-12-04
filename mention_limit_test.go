@@ -90,3 +90,97 @@ func TestTrustedMentionWindow(t *testing.T) {
 		t.Fatal(count, began, err)
 	}
 }
+
+func TestIndividualMentionLimits(t *testing.T) {
+	settingsDirectory(t)
+	const settings = "[discord]\nguild_id='1'\nchannel_id='2'\nowner_id='3'\ntrusted_user_ids=['4','5']\n[discord.trusted_mention_limits]\n"
+	for _, override := range []string{"'6'=30", "'4'=0", "'4'=2"} {
+		if err := os.WriteFile("niao.toml", []byte(settings+override), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := loadSettings(""); err != nil {
+			t.Fatal(err)
+		}
+		c, err := readConfig()
+		if override != "'4'=2" {
+			if err == nil {
+				t.Fatalf("accepted %s", override)
+			}
+			continue
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		s, err := openStore(c)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer s.Close()
+		start := time.Now()
+		id := 100
+		post := func(user string, when time.Time) recordResult {
+			t.Helper()
+			id++
+			r, err := s.recordAt(event{ID: strconv.Itoa(id), Guild: "1", Channel: "2", Author: user, Role: "trusted", Mentioned: true, Trigger: "mention"}, when)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return r
+		}
+		for _, tc := range []struct {
+			user  string
+			limit int
+		}{{"4", 2}, {"5", 10}} {
+			for range tc.limit {
+				if !post(tc.user, start).accepted {
+					t.Fatal(tc)
+				}
+			}
+			r := post(tc.user, start)
+			if r.accepted || r.limit != tc.limit || r.limitUntil.IsZero() {
+				t.Fatal(tc, r)
+			}
+			if r = post(tc.user, start); r.accepted || !r.limitUntil.IsZero() {
+				t.Fatal(r)
+			}
+		}
+		s.cfg.mentionLimits["4"] = 30
+		if post("4", start.Add(time.Hour)).accepted {
+			t.Fatal("changed active window")
+		}
+		for range 30 {
+			if !post("4", start.Add(mentionWindow)).accepted {
+				t.Fatal("new limit not applied")
+			}
+		}
+		if r := post("4", start.Add(mentionWindow)); r.limit != 30 {
+			t.Fatal(r)
+		}
+	}
+}
+
+func TestMigrateActiveMentionWindow(t *testing.T) {
+	c := config{guild: "1", channel: "2", dir: t.TempDir(), mentionLimits: map[string]int{"4": 30}}
+	db, err := sql.Open("sqlite3", filepath.Join(c.dir, "events.sqlite3"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().Truncate(time.Millisecond)
+	_, err = db.Exec(`CREATE TABLE trusted_mentions(guild TEXT,channel TEXT,author TEXT,start_ms INTEGER,attempts INTEGER,notified_thread TEXT DEFAULT '',PRIMARY KEY(guild,channel,author));
+	INSERT INTO trusted_mentions(guild,channel,author,start_ms,attempts) VALUES('1','2','4',?,10)`, now.UnixMilli())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	s, err := openStore(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	r, err := s.recordAt(event{ID: "101", Guild: "1", Channel: "2", Author: "4", Role: "trusted", Mentioned: true}, now)
+	if err != nil || r.accepted || r.limit != 10 || !r.limitUntil.Equal(now.Add(mentionWindow)) {
+		t.Fatal(r, err)
+	}
+}

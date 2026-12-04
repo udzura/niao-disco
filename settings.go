@@ -22,6 +22,7 @@ type fileSettings struct {
 		Channel       string            `toml:"channel_id"`
 		Owner         string            `toml:"owner_id"`
 		TrustedIDs    []string          `toml:"trusted_user_ids"`
+		MentionLimits map[string]int    `toml:"trusted_mention_limits"`
 		LegacyTrusted map[string]string `toml:"trusted"`
 	} `toml:"discord"`
 	Local struct {
@@ -69,6 +70,13 @@ func loadSettings(path string) error {
 	ids := settings.Discord.TrustedIDs
 	for id := range settings.Discord.LegacyTrusted {
 		ids = append(ids, id)
+	}
+	limits, err := json.Marshal(settings.Discord.MentionLimits)
+	if err != nil {
+		return err
+	}
+	if err := os.Setenv("NIAO_TRUSTED_MENTION_LIMITS", string(limits)); err != nil {
+		return err
 	}
 	trusted, err := json.Marshal(ids)
 	if err != nil {
