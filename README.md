@@ -131,6 +131,8 @@ cp rss.example.toml rss.toml
 
 `rss.toml` の `[[feeds]]` に安定した一意の `name` と実際のフィード `url` を指定します。複数購読するにはこのブロックを追加してください。初回の取得が成功すると掲載中の記事を既読にし、次の巡回で見つけた新着から Discord の送信キューに登録します。記事の識別には GUID / Atom ID、なければリンクを使います。
 
+フィードごとに `notify_only = true` を指定すると、記事の要約を待たずにタイトルとリンクを通知します。指定しない場合は従来どおり記事の要約を待ちます。
+
 ```sh
 ./niao-rss-watcher run       # 1回だけ巡回
 ./niao-rss-watcher enable    # macOS で即時・定期実行を登録

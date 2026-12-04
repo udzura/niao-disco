@@ -37,9 +37,19 @@ func (s *store) enqueue(ctx context.Context, source, key, body string) error {
 	if source == "news" || strings.HasPrefix(source, "rss:") {
 		state = "summarizing"
 	}
+	// A poll may retry an already queued article after notify_only changes.
+	// Check the other mode in the same SQLite write as the insert.
+	otherSource := source
+	if name, ok := strings.CutPrefix(source, "rss:"); ok {
+		otherSource = "rss-notify:" + name
+	} else if name, ok := strings.CutPrefix(source, "rss-notify:"); ok {
+		otherSource = "rss:" + name
+	}
 	_, err := s.ExecContext(ctx, `INSERT INTO outbox(guild,channel,source,item_key,body,nonce,state)
-		VALUES(?,?,?,?,?,?,?) ON CONFLICT(guild,channel,source,item_key) DO NOTHING`,
-		s.cfg.guild, s.cfg.channel, source, key, body, rand.Text()[:25], state)
+		SELECT ?1,?2,?3,?4,?5,?6,?7 WHERE NOT EXISTS (
+			SELECT 1 FROM outbox WHERE guild=?1 AND channel=?2 AND source=?8 AND item_key=?4
+		) ON CONFLICT(guild,channel,source,item_key) DO NOTHING`,
+		s.cfg.guild, s.cfg.channel, source, key, body, rand.Text()[:25], state, otherSource)
 	return err
 }
 

@@ -19,7 +19,10 @@ import (
 
 var agent = launchagent.Agent{Label: "jp.niao.rss-watcher", StateDir: ".niao-rss", LogName: "watcher.log"}
 
-type feed struct{ Name, URL string }
+type feed struct {
+	Name, URL  string
+	NotifyOnly bool `toml:"notify_only"`
+}
 type config struct {
 	Interval int    `toml:"interval_seconds"`
 	Feeds    []feed `toml:"feeds"`

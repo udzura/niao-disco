@@ -54,7 +54,11 @@ func poll(ctx context.Context, c config, dir, bot string) error {
 			return err
 		}
 		if err := pollFeed(ctx, db, client, f, func(key, body string) error {
-			cmd := exec.CommandContext(ctx, bot, "enqueue", "--source", "rss:"+f.Name, "--key", key)
+			source := "rss:" + f.Name
+			if f.NotifyOnly {
+				source = "rss-notify:" + f.Name
+			}
+			cmd := exec.CommandContext(ctx, bot, "enqueue", "--source", source, "--key", key)
 			cmd.Dir = dir
 			cmd.Stdin = strings.NewReader(body)
 			cmd.Stderr = os.Stderr

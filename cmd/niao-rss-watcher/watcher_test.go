@@ -25,7 +25,7 @@ func TestPollFeed(t *testing.T) {
 		t.Fatal(err)
 	}
 	ctx := context.Background()
-	f := feed{"news", "https://example.org/atom"}
+	f := feed{Name: "news", URL: "https://example.org/atom"}
 	xml := "<invalid"
 	client := &http.Client{Transport: transport(func(r *http.Request) (*http.Response, error) {
 		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(xml)), Header: http.Header{}, Request: r}, nil

@@ -192,3 +192,27 @@ func TestGitHubPollerMentionsOnlyOwner(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestRSSRetryAfterModeChange(t *testing.T) {
+	s, err := openStore(config{guild: "1", channel: "2", dir: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	for _, tc := range []struct{ first, retry, state string }{
+		{"rss:blog", "rss-notify:blog", "summarizing"},
+		{"rss-notify:blog", "rss:blog", "pending"},
+	} {
+		key := tc.state
+		for _, source := range []string{tc.first, tc.retry} {
+			if err := s.enqueue(t.Context(), source, key, "Title\nhttps://example.org/article"); err != nil {
+				t.Fatal(err)
+			}
+		}
+		var count int
+		var state, source string
+		if err := s.QueryRow("SELECT count(*),min(state),min(source) FROM outbox WHERE item_key=?", key).Scan(&count, &state, &source); err != nil || count != 1 || state != tc.state || source != tc.first {
+			t.Fatal(tc, count, state, source, err)
+		}
+	}
+}
