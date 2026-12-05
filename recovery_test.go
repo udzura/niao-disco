@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"slices"
 	"strconv"
@@ -18,12 +19,16 @@ func TestRecoverMissedMentions(t *testing.T) {
 	defer s.Close()
 	base := (time.Now().Add(-time.Hour).UnixMilli() - 1420070400000) << 22
 	id := func(n int) string { return strconv.FormatInt(base+int64(n), 10) }
-	if _, err := s.record(event{ID: id(99), Guild: "1", Channel: "2"}); err != nil {
+	// The old listener advanced past missed messages as soon as a live event arrived.
+	if _, err := s.Exec("INSERT INTO listener_cursor VALUES('1','2',?)", id(199)); err != nil {
 		t.Fatal(err)
 	}
-	cursor, err := s.recoveryCursor("2", time.Now())
-	if err != nil || cursor != id(99) {
-		t.Fatalf("initial cursor %s: %v", cursor, err)
+	if _, err := s.record(event{ID: id(199), Guild: "1", Channel: "2"}); err != nil {
+		t.Fatal(err)
+	}
+	cursor, err := s.recoveryStart("2", time.Now())
+	if err != nil || cursor != "0" {
+		t.Fatal(cursor, err)
 	}
 	var accepted []string
 	receive := func(e event) error {
@@ -34,17 +39,29 @@ func TestRecoverMissedMentions(t *testing.T) {
 		return err
 	}
 	failPage := errors.New("interrupted")
-	fetch := func(after string) ([]*discordgo.Message, error) {
-		if after == id(199) {
-			return nil, failPage
+	interrupted := true
+	fetch := func(before string) ([]*discordgo.Message, error) {
+		if before == id(100) {
+			if interrupted {
+				return nil, failPage
+			}
+			mention := func(messageID string) *discordgo.Message {
+				return &discordgo.Message{ID: messageID, ChannelID: "2", Author: &discordgo.User{ID: "3"}, Mentions: []*discordgo.User{{ID: "9"}}}
+			}
+			return []*discordgo.Message{mention(id(99)), mention(id(98)), mention(discordTimeID(time.Now().Add(-49 * time.Hour)))}, nil
 		}
-		if after != id(99) {
-			t.Fatalf("unexpected cursor %s", after)
+		if before != "" {
+			t.Fatal(before)
 		}
 		var page []*discordgo.Message
 		for i := 199; i >= 100; i-- {
 			m := &discordgo.Message{ID: id(i), ChannelID: "2", Author: &discordgo.User{ID: "3"}, Content: "ping"}
-			if i == 120 {
+			if i == 198 {
+				m.Author = &discordgo.User{ID: "9", Bot: true}
+				m.Type = discordgo.MessageTypeReply
+				m.MessageReference = &discordgo.MessageReference{MessageID: id(99)}
+			}
+			if i == 120 || i == 199 {
 				m.Mentions = []*discordgo.User{{ID: "9"}}
 			}
 			if i == 190 {
@@ -54,16 +71,33 @@ func TestRecoverMissedMentions(t *testing.T) {
 		}
 		return page, nil
 	}
-	for range 2 {
-		if err := s.recoverMentions("2", cursor, "9", []string{"8"}, fetch, receive); !errors.Is(err, failPage) {
+	if err := s.recoverMentions("2", cursor, "9", []string{"8"}, fetch, receive); !errors.Is(err, failPage) {
+		t.Fatal(err)
+	}
+	interrupted = false
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	wake := make(chan struct{}, 1)
+	wake <- struct{}{}
+	passes := 0
+	runRecovery(ctx, "2", wake, func() error {
+		if err := s.recoverMentions("2", cursor, "9", []string{"8"}, fetch, receive); err != nil {
 			t.Fatal(err)
 		}
+		passes++
+		if passes == 1 {
+			wake <- struct{}{}
+		} else {
+			cancel()
+		}
+		return nil
+	})
+	if passes != 2 || !slices.Equal(accepted, []string{id(98), id(120), id(190)}) {
+		t.Fatal(passes, accepted)
 	}
-	if !slices.Equal(accepted, []string{id(120), id(190)}) {
-		t.Fatal(accepted)
-	}
-	if cursor, err = s.recoveryCursor("2", time.Now()); err != nil || cursor != id(199) {
-		t.Fatalf("resume cursor %s: %v", cursor, err)
+	now := time.Now()
+	if start, err := s.recoveryStart("7", now); err != nil || start != discordTimeID(now) {
+		t.Fatal(start, err)
 	}
 }
 

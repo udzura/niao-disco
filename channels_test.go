@@ -30,8 +30,8 @@ func TestSharedInboxAndNotificationChannels(t *testing.T) {
 		if err != nil || len(history) != 1 || history[0].ID != id {
 			t.Fatal(history, err)
 		}
-		cursor, err := s.recoveryCursor(e.Channel, time.Now())
-		if err != nil || cursor != id {
+		cursor, err := s.recoveryStart(e.Channel, time.Now())
+		if err != nil || cursor != "0" {
 			t.Fatal(cursor, err)
 		}
 		if err := s.ackCurrent(id); err != nil {
