@@ -76,6 +76,10 @@ func notifyOwner(ctx context.Context, s *store, thread string, ready chan<- stru
 			log.Printf("news notification: %v; retry in 30s", err)
 			delay = 30 * time.Second
 		}
+		if err := notifyWakeThought(ctx, s, thread); err != nil && !errors.Is(err, sql.ErrNoRows) {
+			log.Printf("wake thought notification: %v", err)
+			delay = 30 * time.Second
+		}
 		select {
 		case <-ctx.Done():
 			return nil

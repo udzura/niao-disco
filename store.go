@@ -136,7 +136,7 @@ func openStore(c config) (*store, error) {
 		CREATE INDEX IF NOT EXISTS inbox ON events(guild,channel,role,pending,seq);
 		CREATE TABLE IF NOT EXISTS replies (
 			id TEXT PRIMARY KEY NOT NULL, parent TEXT NOT NULL REFERENCES events(id), content TEXT NOT NULL);
-		CREATE INDEX IF NOT EXISTS replies_parent ON replies(parent);` + outboxSchema + mentionSchema + recoverySchema)
+		CREATE INDEX IF NOT EXISTS replies_parent ON replies(parent);` + outboxSchema + powerSleepSchema + mentionSchema + recoverySchema)
 	if err == nil {
 		err = ensureMentionLimitColumn(db)
 	}

@@ -25,14 +25,23 @@ const outboxSchema = `CREATE TABLE IF NOT EXISTS outbox (
  CREATE TABLE IF NOT EXISTS news_summaries (item INTEGER PRIMARY KEY REFERENCES outbox(id), body TEXT NOT NULL);`
 
 func (s *store) enqueue(ctx context.Context, source, key, body string) error {
+	_, err := s.insertOutbox(ctx, s.DB, source, key, body)
+	return err
+}
+
+type outboxWriter interface {
+	ExecContext(context.Context, string, ...any) (sql.Result, error)
+}
+
+func (s *store) insertOutbox(ctx context.Context, db outboxWriter, source, key, body string) (sql.Result, error) {
 	if strings.TrimSpace(source) == "" || strings.TrimSpace(key) == "" {
-		return errors.New("enqueue requires --source and --key")
+		return nil, errors.New("enqueue requires --source and --key")
 	}
 	if source == "github-poller" {
 		body = "<@" + s.cfg.owner + "> " + body
 	}
 	if err := validateOutboxBody(body); err != nil {
-		return err
+		return nil, err
 	}
 	state := "pending"
 	if source == "news" || strings.HasPrefix(source, "rss:") {
@@ -46,12 +55,11 @@ func (s *store) enqueue(ctx context.Context, source, key, body string) error {
 	} else if name, ok := strings.CutPrefix(source, "rss-notify:"); ok {
 		otherSource = "rss:" + name
 	}
-	_, err := s.ExecContext(ctx, `INSERT INTO outbox(guild,channel,source,item_key,body,nonce,state)
+	return db.ExecContext(ctx, `INSERT INTO outbox(guild,channel,source,item_key,body,nonce,state)
 		SELECT ?1,?2,?3,?4,?5,?6,?7 WHERE NOT EXISTS (
 			SELECT 1 FROM outbox WHERE guild=?1 AND channel=?2 AND source=?8 AND item_key=?4
 		) ON CONFLICT(guild,channel,source,item_key) DO NOTHING`,
 		s.cfg.guild, s.cfg.channel, source, key, body, rand.Text()[:25], state, otherSource)
-	return err
 }
 
 func validateOutboxBody(body string) error {
@@ -115,7 +123,7 @@ func (s *store) deliverNext(ctx context.Context, d *discordgo.Session) error {
 		var dial *net.OpError
 		var uncertain *uncertainReplyError
 		switch {
-		case source == "power" && !errors.As(sendErr, &uncertain) && errors.As(sendErr, &dial) && dial.Op == "dial":
+		case (source == "power" || source == "wake-thought") && !errors.As(sendErr, &uncertain) && errors.As(sendErr, &dial) && dial.Op == "dial":
 			// Wi-Fi can still be reconnecting after wake. No request was sent.
 			state = "pending"
 			retryAt = time.Now().Add(5 * time.Second).UnixMilli()

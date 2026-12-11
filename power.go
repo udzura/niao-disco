@@ -2,11 +2,14 @@ package main
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"log"
 	"os"
 	"path/filepath"
+	"strconv"
+	"strings"
 	"syscall"
 	"time"
 )
@@ -42,7 +45,7 @@ func (s *store) postPowerEvent(ctx context.Context, event string, at time.Time) 
 		return errors.New("expected power-event sleep or wake")
 	}
 	key := fmt.Sprintf("%s:%d", event, at.Unix())
-	if err := s.enqueue(ctx, "power", key, fmt.Sprintf(message, at.Unix())); err != nil {
+	if err := s.queuePowerTransition(ctx, event, key, fmt.Sprintf(message, at.Unix()), at); err != nil {
 		return err
 	}
 	if event == "wake" {
@@ -69,6 +72,75 @@ func (s *store) postPowerEvent(ctx context.Context, event string, at time.Time) 
 			}
 		}
 	}
+}
+
+// Keep the exact start time alongside the existing second-resolution outbox
+// key. A qualifying wake is also the durable request for a Codex thought.
+const powerSleepSchema = `CREATE TABLE IF NOT EXISTS power_sleeps (
+	sleep_id INTEGER PRIMARY KEY REFERENCES outbox(id), started_ns INTEGER NOT NULL,
+	long_wake_id INTEGER UNIQUE REFERENCES outbox(id));`
+
+func (s *store) queuePowerTransition(ctx context.Context, event, key, body string, at time.Time) error {
+	tx, err := s.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	result, err := s.insertOutbox(ctx, tx, "power", key, body)
+	if err != nil {
+		return err
+	}
+	count, err := result.RowsAffected()
+	if err != nil || count == 0 {
+		return err
+	}
+	id, err := result.LastInsertId()
+	if err != nil {
+		return err
+	}
+	if event == "sleep" {
+		_, err = tx.ExecContext(ctx, "INSERT INTO power_sleeps(sleep_id,started_ns) VALUES(?,?)", id, at.UnixNano())
+	} else {
+		err = s.matchLongSleep(ctx, tx, id, at)
+	}
+	if err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func (s *store) matchLongSleep(ctx context.Context, tx *sql.Tx, wakeID int64, at time.Time) error {
+	var id int64
+	var key string
+	var start sql.NullInt64
+	err := tx.QueryRowContext(ctx, `SELECT o.id,o.item_key,p.started_ns FROM outbox o
+		LEFT JOIN power_sleeps p ON p.sleep_id=o.id
+		WHERE o.guild=? AND o.channel=? AND o.source='power' AND o.id<? ORDER BY o.id DESC LIMIT 1`,
+		s.cfg.guild, s.cfg.channel, wakeID).Scan(&id, &key, &start)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	raw, sleep := strings.CutPrefix(key, "sleep:")
+	if !sleep {
+		return nil
+	}
+	if !start.Valid {
+		// A sleep recorded before the upgrade has only whole Unix seconds.
+		sec, err := strconv.ParseInt(raw, 10, 64)
+		if err != nil {
+			return nil
+		}
+		start.Int64 = time.Unix(sec, 0).UnixNano()
+	}
+	if at.Sub(time.Unix(0, start.Int64)) < 4*time.Hour {
+		return nil
+	}
+	_, err = tx.ExecContext(ctx, `INSERT INTO power_sleeps(sleep_id,started_ns,long_wake_id) VALUES(?,?,?)
+		ON CONFLICT(sleep_id) DO UPDATE SET long_wake_id=excluded.long_wake_id`, id, start.Int64, wakeID)
+	return err
 }
 
 // Hold the lock for the complete subscription lifetime. The external hook
