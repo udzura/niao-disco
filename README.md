@@ -54,6 +54,17 @@ owner は Discord で「@niao 今のステータスは？」と聞いても、�
 
 ### macOS のスリープ・復帰通知
 
+実験的に、Niao 自身が IOKit でスリープ開始と復帰完了を監視できます。`niao.toml` の既存の `[local]` に次の設定を追加します。
+
+```toml
+[local]
+iokit_power_monitor = true
+```
+
+macOS でビルドしたバイナリ（cgo 有効）を使い、`./niao-disco local start` を実行します。稼働中の Niao に設定を反映するときは `local restart` を使います。`local status` の `iokit_power_monitor=true` で登録を確認でき、`local stop` で監視も終了します。監視中は同じ状態ディレクトリの SleepWatcher フックが投稿を譲るため、切り替え時の二重通知を防げます。
+
+内蔵監視は既定で無効です。従来の SleepWatcher 方式を使う場合は次の手順で設定します。
+
 SleepWatcher のフックを登録すると、listener が稼働している間、Mac のスリープ開始と復帰を `discord.channel_id` に投稿します。リポジトリ直下でビルドしてから、一度だけ次を実行します。
 
 ```sh

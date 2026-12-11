@@ -39,6 +39,18 @@ func runLocal(parent context.Context, s *store, thread string) error {
 			return nil
 		}
 	}
+	if s.cfg.iokitPowerMonitor {
+		stop, err := startLocalPowerMonitor(ctx, s, subscribeSystemPower)
+		if err != nil {
+			return fmt.Errorf("start IOKit power monitor: %w", err)
+		}
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-ctx.Done()
+			stop()
+		}()
+	}
 	path := filepath.Join(s.cfg.dir, "local.sock")
 	// Both independent worker locks are held, so any previous socket is stale.
 	if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
@@ -94,7 +106,7 @@ func workerRunning(dir, name string) (bool, error) {
 		return false, err
 	}
 	defer f.Close()
-	err = syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
+	err = syscall.Flock(int(f.Fd()), syscall.LOCK_SH|syscall.LOCK_NB)
 	if errors.Is(err, syscall.EWOULDBLOCK) {
 		return true, nil
 	}
@@ -205,7 +217,11 @@ func localCommand(args []string, configPath string) error {
 	}
 	saved := string(data)
 	if action == "status" {
-		fmt.Printf("listen=%t notify=%t saved_thread=%s\n", l, n, saved)
+		iokit, err := workerRunning(dir, "power-iokit")
+		if err != nil {
+			return err
+		}
+		fmt.Printf("listen=%t notify=%t saved_thread=%s\niokit_power_monitor=%t\n", l, n, saved, iokit)
 		return reportSQLiteSize(os.Stdout, dir)
 	}
 	if action != "stop" {

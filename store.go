@@ -17,6 +17,7 @@ import (
 )
 
 type config struct {
+	iokitPowerMonitor          bool
 	guild, channel, owner, dir string
 	channels, trusted          []string
 	mentionLimits              map[string]int
@@ -38,6 +39,7 @@ func (c config) channelJSON() string {
 
 func readConfig() (config, error) {
 	var c config
+	c.iokitPowerMonitor = os.Getenv("NIAO_IOKIT_POWER_MONITOR") == "true"
 	for _, item := range []struct {
 		name string
 		dest *string

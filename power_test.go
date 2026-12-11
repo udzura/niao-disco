@@ -18,6 +18,55 @@ import (
 	"github.com/bwmarrin/discordgo"
 )
 
+func TestLocalPowerMonitorOwnsEventsUntilStopped(t *testing.T) {
+	ctx := t.Context()
+	c := config{guild: "1", channel: "2", dir: t.TempDir()}
+	s, err := openStore(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	listener, err := os.Create(filepath.Join(c.dir, "listen.lock"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	if err := syscall.Flock(int(listener.Fd()), syscall.LOCK_EX); err != nil {
+		t.Fatal(err)
+	}
+
+	var callback func(string)
+	stopped := false
+	stop, err := startLocalPowerMonitor(ctx, s, func(f func(string)) (func(), error) {
+		callback = f
+		return func() { stopped = true }, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	callback("wake")
+	// A hook for the same transition could run in a different second.
+	if err := recordPowerEvent(ctx, c, "wake", time.Unix(1000, 0)); err != nil {
+		t.Fatal(err)
+	}
+	stop()
+	if !stopped {
+		t.Fatal("subscription still active")
+	}
+	if _, err := startLocalPowerMonitor(ctx, s, func(func(string)) (func(), error) {
+		return nil, errors.New("registration failed")
+	}); err == nil {
+		t.Fatal("ignored registration failure")
+	}
+	if err := recordPowerEvent(ctx, c, "wake", time.Unix(2000, 0)); err != nil {
+		t.Fatal(err)
+	}
+	var count, suppressed, fallback int
+	if err := s.QueryRow("SELECT count(*), count(*) FILTER (WHERE item_key='wake:1000'), count(*) FILTER (WHERE item_key='wake:2000') FROM outbox WHERE source='power'").Scan(&count, &suppressed, &fallback); err != nil || count != 2 || suppressed != 0 || fallback != 1 {
+		t.Fatal(count, suppressed, fallback, err)
+	}
+}
+
 func TestPowerNotificationsAcrossSleep(t *testing.T) {
 	ctx := context.Background()
 	c := config{guild: "1", channel: "2", dir: t.TempDir()}

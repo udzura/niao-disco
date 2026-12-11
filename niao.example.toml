@@ -12,6 +12,8 @@ trusted_user_ids = []
 # "123456789012345678" = 30
 
 [local]
+# Experimental macOS sleep/wake notifications built into local start.
+# iokit_power_monitor = true
 # Relative paths use the working directory of niao-disco.
 # state_dir = ".niao-disco"
 

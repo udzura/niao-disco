@@ -26,7 +26,8 @@ type fileSettings struct {
 		LegacyTrusted map[string]string `toml:"trusted"`
 	} `toml:"discord"`
 	Local struct {
-		StateDir string `toml:"state_dir"`
+		StateDir          string `toml:"state_dir"`
+		IOKitPowerMonitor bool   `toml:"iokit_power_monitor"`
 	} `toml:"local"`
 	Guest struct {
 		Model string `toml:"model"`
@@ -59,6 +60,9 @@ func loadSettings(path string) error {
 		// Existing installations may have only a .env file.
 	default:
 		return fmt.Errorf("load %s: %w", path, err)
+	}
+	if err := os.Setenv("NIAO_IOKIT_POWER_MONITOR", strconv.FormatBool(settings.Local.IOKitPowerMonitor)); err != nil {
+		return err
 	}
 	channels, err := json.Marshal(settings.Discord.Channels)
 	if err != nil {
