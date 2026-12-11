@@ -19,7 +19,7 @@ import (
 )
 
 func run(ctx context.Context, args []string) error {
-	const usage = "usage: niao-disco [--config PATH] local {start|stop|restart|status} [--thread UUID] | listen | notify [--thread UUID] | next [--wait 30s] | ack MESSAGE_ID | context --for MESSAGE_ID | lookup MESSAGE_ID_OR_LINK | send --reply-to MESSAGE_ID | enqueue --source SOURCE --key KEY < text | news-input --id ID | news-summary --id ID < text | send-alert --id ALERT_ID < text"
+	const usage = "usage: niao-disco [--config PATH] local {start|stop|restart|status} [--thread UUID] | power-event {sleep|wake} | listen | notify [--thread UUID] | next [--wait 30s] | ack MESSAGE_ID | context --for MESSAGE_ID | lookup MESSAGE_ID_OR_LINK | send --reply-to MESSAGE_ID | enqueue --source SOURCE --key KEY < text | news-input --id ID | news-summary --id ID < text | send-alert --id ALERT_ID < text"
 	global := flag.NewFlagSet("niao-disco", flag.ContinueOnError)
 	configPath := os.Getenv("NIAO_CONFIG")
 	global.StringVar(&configPath, "config", configPath, "settings file (default niao.toml)")
@@ -53,14 +53,14 @@ func run(ctx context.Context, args []string) error {
 		flags.StringVar(&target, "id", "", "pending size warning ID")
 	case "send":
 		flags.StringVar(&target, "reply-to", "", "original Discord message ID")
-	case "ack", "lookup", "listen", "local", "local-run":
+	case "ack", "lookup", "listen", "local", "local-run", "power-event":
 	default:
 		return errors.New(usage)
 	}
 	if err := flags.Parse(args[1:]); err != nil {
 		return err
 	}
-	positional := cmd == "ack" || cmd == "lookup"
+	positional := cmd == "ack" || cmd == "lookup" || cmd == "power-event"
 	if (positional && flags.NArg() != 1) || (cmd != "local" && cmd != "local-run" && !positional && flags.NArg() != 0) || ((cmd == "send" || cmd == "send-alert" || cmd == "context" || cmd == "news-input" || cmd == "news-summary") && target == "") || wait < 0 {
 		return errors.New(usage)
 	}
@@ -73,6 +73,9 @@ func run(ctx context.Context, args []string) error {
 	c, err := readConfig()
 	if err != nil {
 		return err
+	}
+	if cmd == "power-event" {
+		return recordPowerEvent(ctx, c, flags.Arg(0), time.Now())
 	}
 	s, err := openStore(c)
 	if err != nil {

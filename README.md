@@ -52,6 +52,21 @@ owner は Discord で「@niao 今のステータスは？」と聞いても、�
 
 個別の起動コマンド `listen` と `notify --thread UUID` も利用できます。個別起動からまとめて管理する方式に移る場合は、各端末で Ctrl-C してから `local start` を実行してください。個別起動の listener はイベントを標準出力へ JSONL で流します。
 
+### macOS のスリープ・復帰通知
+
+SleepWatcher のフックを登録すると、listener が稼働している間、Mac のスリープ開始と復帰を `discord.channel_id` に投稿します。リポジトリ直下でビルドしてから、一度だけ次を実行します。
+
+```sh
+brew install sleepwatcher
+ln -s "$PWD/scripts/sleepwatcher-hook" ~/.sleep
+ln -s "$PWD/scripts/sleepwatcher-hook" ~/.wakeup
+brew services start sleepwatcher
+```
+
+既にフックがある場合は、既存スクリプトから `/path/to/niao-disco/scripts/sleepwatcher-hook sleep` または `wake` を呼び出してください。別の設定ファイルで起動している場合は、フックにも同じ `NIAO_CONFIG` を絶対パスで渡します。
+
+イベント時刻を SQLite に記録し、スリープ直前は送信用に最大3秒待ちます。送信待ちの通知は復帰後も処理されます。Discord への接続に失敗した場合は再試行し、届いたか不明な場合は既存の outbox と同様に `uncertain` になります。監視サービスの確認は `brew services info sleepwatcher`、停止は `brew services stop sleepwatcher` です。
+
 ## Codex セッションで試す
 
 このリポジトリを開いたローカルの Codex チャットで「`$niao-disco-local` でこのチャットを Bot の担当にして」と頼めます。[運用スキル](.agents/skills/niao-disco-local/SKILL.md) に起動・引き継ぎ・返信の手順があります。

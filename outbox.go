@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"net"
 	"strings"
 	"time"
 	"unicode/utf16"
@@ -92,6 +93,9 @@ func (s *store) deliverNext(ctx context.Context, d *discordgo.Session) error {
 	var body, nonce, source string
 	err := s.QueryRowContext(ctx, `UPDATE outbox SET state='sending' WHERE id=(
 		SELECT id FROM outbox WHERE guild=? AND channel=? AND state='pending' AND retry_at<=?
+		AND (source!='power' OR NOT EXISTS (
+			SELECT 1 FROM outbox prior WHERE prior.guild=outbox.guild AND prior.channel=outbox.channel
+			AND prior.source='power' AND prior.state='pending' AND prior.id<outbox.id))
 		AND (NOT `+summarySource+` OR EXISTS(SELECT 1 FROM news_summaries WHERE item=outbox.id))
 		ORDER BY id LIMIT 1) RETURNING id,coalesce((SELECT news_summaries.body FROM news_summaries WHERE item=outbox.id),body),nonce,source`, s.cfg.guild, s.cfg.channel, time.Now().UnixMilli()).Scan(&id, &body, &nonce, &source)
 	if err != nil {
@@ -108,7 +112,13 @@ func (s *store) deliverNext(ctx context.Context, d *discordgo.Session) error {
 	if sendErr != nil {
 		var limit *discordgo.RateLimitError
 		var rest *discordgo.RESTError
+		var dial *net.OpError
+		var uncertain *uncertainReplyError
 		switch {
+		case source == "power" && !errors.As(sendErr, &uncertain) && errors.As(sendErr, &dial) && dial.Op == "dial":
+			// Wi-Fi can still be reconnecting after wake. No request was sent.
+			state = "pending"
+			retryAt = time.Now().Add(5 * time.Second).UnixMilli()
 		case errors.As(sendErr, &limit):
 			state = "pending"
 			retryAt = time.Now().Add(max(limit.RetryAfter, time.Second)).UnixMilli()

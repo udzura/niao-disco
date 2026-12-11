@@ -1,0 +1,12 @@
+#!/bin/sh
+set -eu
+
+case ${1:-${0##*/}} in
+    .sleep|sleep) event=sleep ;;
+    .wakeup|wake) event=wake ;;
+    *) echo "expected sleep or wake" >&2; exit 2 ;;
+esac
+
+script=$(realpath "$0")
+cd "$(dirname "$script")/.."
+exec ./niao-disco power-event "$event"
